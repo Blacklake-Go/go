@@ -16,8 +16,10 @@ on:
       - 'libraries/nestjs-libraries/src/database/prisma/integrations/**'
       - 'libraries/nestjs-libraries/src/database/prisma/subscriptions/**'
       - 'libraries/react-shared-libraries/src/helpers/variable.context.tsx'
+      - 'libraries/react-shared-libraries/src/helpers/safe.image.tsx'
+      - 'libraries/react-shared-libraries/src/helpers/image.with.fallback.tsx'
       - 'tests/supdance/**'
-      - 'tests/frontend/supdance-homepage-routing.test.cjs'
+      - 'tests/frontend/**'
       - '.github/workflows/supdance-saas.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -99,8 +101,8 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Generate Prisma client without connecting to a database
         run: pnpm exec prisma generate --schema libraries/nestjs-libraries/src/database/prisma/schema.prisma
-      - name: Verify homepage and authentication routing
-        run: node --test tests/frontend/supdance-homepage-routing.test.cjs
+      - name: Verify frontend routing and image fallbacks
+        run: node --test tests/frontend/*.test.cjs
       - name: Build API service
         working-directory: apps/backend
         env:
