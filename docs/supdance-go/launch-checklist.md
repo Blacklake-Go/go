@@ -27,7 +27,7 @@
 | Prisma Client 生成 | 通过；未连接数据库、未执行 schema 迁移 |
 | backend 与 orchestrator 的 Nest 构建 | 分别通过，Node heap 上限 4 GB |
 | 前端完整 TypeScript 检查 | `tsc --project apps/frontend/tsconfig.json --noEmit` 通过 |
-| 实际 Next.js HTTP 流程 | SaaS 开/关共 9 项通过：公开定价、首页跳转、有效套餐/周期保留、非法参数清理、非公开子路径仍需登录；以配置的 `FRONTEND_URL` 保持登录回跳同源 |
+| 前阶段实际 Next.js HTTP 流程 | SaaS 开/关共 9 项通过：公开定价、当时的首页跳转、有效套餐/周期保留、非法参数清理、非公开子路径仍需登录；以配置的 `FRONTEND_URL` 保持登录回跳同源。此记录不包含后来新增的 `/home` 与匿名根路径 rewrite，须按下方新增预期重测 |
 | 本地 Next.js 生产构建 | 当前执行环境终止 `next build --webpack` 进程，退出码 137；此本地尝试未通过。后续 GitHub 标准生产构建的独立结果见下方 |
 | 桌面 UI | 实际 `SupdancePricingPage` 组件的静态构建在云浏览器渲染；四档方案、月/年双向切换、全年总额、FAQ 展开通过 |
 | 手机 UI | 390 × 844 iframe 视口；四张卡片为单栏，修复辅助文字造成的页面横向溢出，表格保留局部横向滚动，键盘与周期切换通过 |
@@ -43,6 +43,46 @@
 
 上述证据仅证明这些代码提交的构建和所列自动测试，不表示已经完成预发布部署、真实数据库/队列回归、支付或平台授权验收。
 
+### 首页扩展的 PR 验证
+
+新增 `/home`、匿名根路径 rewrite 和共享公开配置后，不能沿用前阶段构建/HTTP 结果作为新文件树的通过证明。本轮已重新验证：12组proxy/公开配置检查、8组共享导航DOM行为检查、23项真实Next dev HTTP检查（SaaS开启14项/关闭9项）及8个根文件和依赖的局部TypeScript检查均通过。桌面、390px、320px和768px布局及关键交互证据见根目录 `design-qa.md`。本地默认Turbopack生产构建编译成功后，在全量TypeScript阶段被环境终止（exit137），这次尝试不算生产构建成功；完整生产构建以PR所记录的最终提交CI为准。下面保留可复核命令及预发布矩阵。
+
+现有 `.github/workflows/supdance-saas.yml` 的 `apps/frontend/**` 已覆盖首页、共享服务端模块、proxy 和静态资源；专项测试运行 `tests/supdance/*.test.mjs`。当前仓库没有独立的首页 HTTP 冒烟脚本，48 项专项测试不等同于下方路由矩阵已通过。仅修改本文件等文档不会命中该工作流的路径过滤，代码变化或手动触发时再查看对应结果。
+
+在项目声明的 Node 22.23.4 / pnpm 10.6.1 环境中，从仓库根目录执行：
+
+```sh
+pnpm exec tsc --project apps/frontend/tsconfig.json --noEmit
+pnpm --dir apps/frontend run build
+git diff --check
+```
+
+专项测试另外需要一次性隔离 Redis，使用已有 `SUPDANCE_TEST_REDIS_URL` 指向它后运行：
+
+```sh
+node --experimental-strip-types --test tests/supdance/*.test.mjs
+```
+
+生产构建使用前端包自身的 `pnpm run build`，保留 `prebuild` 生命周期与默认 bundler；不为首页验证改用曾失败的强制 `--webpack` 路径。已有 CI 会继续构建 backend/orchestrator；完整项目构建入口仍为根目录 `pnpm run build`。生成 Prisma Client 是类型/构建准备，不需要执行数据库迁移。
+
+真实 HTTP 验证应启动实际 Next.js 服务，先禁止自动跟随重定向以观察响应，再检查最终页面。分别使用 SaaS 开启与关闭两组隔离配置，不用真实服务器密钥、付费请求或发布任务作为页面测试前提。
+
+| 模式与请求 | 应核对的真实结果 |
+| --- | --- |
+| SaaS 开启、匿名 `GET /` | 200 首页内容，浏览器路径仍为 `/`；不返回到 `/home`、`/pricing` 或 `/auth` 的外部重定向 |
+| SaaS 开启、匿名 `GET /?utm_source=preview` | 仍是首页；rewrite 保留原查询参数和语言请求头 |
+| 任意模式、匿名 `GET /home` | 200 产品首页；这是精确公开路径 |
+| 任意模式、匿名 `GET /pricing?period=YEARLY` | 200，年付状态与四档实际年总额正确 |
+| 任意模式、匿名 `GET /home/private`、`/pricing/private` | 不能因为首页公开而直接返回受保护页面；仍按既有规则要求登录 |
+| SaaS 开启、匿名 `GET /billing?plan=TEAM&period=YEARLY` | 登录重定向包含经过白名单校验的套餐/周期；`returnUrl` 使用部署 `FRONTEND_URL` 的公开同源地址 |
+| SaaS 开启、匿名 `GET /billing?plan=FREE&period=INVALID` | 非法套餐/周期被清理，不保留任意金额、套餐或外部跳转 |
+| SaaS 关闭、匿名 `GET /` | 保留原自托管登录导航，不改写到首页 |
+| 已登录用户 `GET /` | 保留原工作台导航；合成 Cookie 仅能验证 proxy 分支，不能代替真实会话验收 |
+| 配置缺失或零可连接渠道 | 首页和定价页的不可购买状态一致；不从首页绕过既有购买门禁 |
+| `/home` 与 `/pricing` 的 HTML/RSC 响应 | 只含公开配置投影；以合成秘密标记检查不会出现 Stripe secret、社交 client secret、AI key 或完整环境变量 |
+
+首页视觉与交互另外核对：导航/移动菜单、示例模式切换、日历示例、FAQ、键盘焦点与窄屏布局。示例必须标明用途；点击不得调用真实发布接口、连接账户或发起付款。历史定价页的静态预览不能代替新首页或实际 Next.js 路由验证。
+
 ## A. 预发布环境准备
 
 - [ ] 记录原部署 commit、镜像 digest、数据库版本、Temporal/Redis 配置与原有排期数量；确认能定位实际运行版本。
@@ -56,8 +96,12 @@
 - [ ] `SUPDANCE_PRIVACY_URL`、`SUPDANCE_TERMS_URL` 对应由实际运营主体审核的正式页面，覆盖数据删除/撤权；`SUPDANCE_SOURCE_URL` 能定位部署提交，公开可访问。客服邮箱配置正确。
 - [ ] 将 `SUPDANCE_TEST_REDIS_URL` 指向一次性隔离 Redis，再运行 `node --experimental-strip-types --test tests/supdance/*.test.mjs`，保留结果并确认没有跳过 Redis 项目。未设置此变量时 Redis 测试会明确跳过；不要连接生产 Redis。合成配置/Stripe 测试及 Redis 协议测试不证明平台授权、真实支付、数据库隔离或审核已通过。
 
-## B. 公开定价和购买流程
+## B. 公开首页、定价和购买流程
 
+- [ ] 首页 `/home`、SaaS 匿名根路径 rewrite 与共享公开配置通过上方 HTTP 矩阵；首页可见不代表 SaaS 已部署上线或已可收费。
+- [ ] 首页与定价页复用同一个公开配置模块，渠道/政策/客服/AI 能力状态一致；新增首页不要求新密钥，也不放宽现有必填配置。
+- [ ] 首页日历/工作流标明示例且不执行真实操作；没有虚构客户、增长指标、连接器上架或平台审核完成声明。
+- [ ] 核对四项参考站装饰 SVG 的来源与使用依据；保留根 `LICENSE`、字体 `OFL.txt`，两个公开页面的对应源码链接可访问。
 - [ ] 未登录可访问 `/pricing`；月/年切换在桌面、手机和键盘操作下均正确，选中状态清晰。
 - [ ] 月价分别为 `$29 / $39 / $49 / $99`；年一次扣款总额为 `$278 / $374 / $470 / $950`。折合月价不冒充实际每月扣款。
 - [ ] 从 `/pricing` 进入 `/billing?plan=STANDARD&period=MONTHLY`，未登录时经 `/auth` 返回后套餐和周期仍正确；无效 URL 参数不能选出隐藏套餐、任意金额或未支持周期。

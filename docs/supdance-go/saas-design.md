@@ -93,7 +93,27 @@ Bluesky、WordPress、Dev.to、Medium 等现有适配器有用户密码、应用
 
 绑定有效期为 1 小时。切换到 SaaS 前发出的旧链接没有新绑定，需要重新发起；已消费 state 的授权失败也须重新开始。此改造不等于所有用户/组织权限已全面审计，仍需验证组织切换、普通成员权限、邀请链接、页面选择与真实平台回调。具体待验用例见上线清单 C。
 
-## 4. 订阅金额与页面行为
+## 4. 公开首页、订阅金额与页面行为
+
+### 公开入口与共享配置
+
+新增公开产品首页 `/home`，与已有 `/pricing`、`/auth`、`/billing` 使用同一应用与 SaaS 配置，不另建营销服务或另一套账号/支付系统。SaaS 模式下匿名访问 `/` 时，proxy 将请求 **rewrite 到 `/home`**：浏览器地址保留 `/`，原查询参数继续传入；这不是先跳到 `/pricing` 的旧行为。
+
+| 请求与模式 | 预期行为 |
+| --- | --- |
+| 任意模式直接访问 `/home` 或 `/pricing` | 精确路径公开，可展示产品与配置未齐备时的说明；不代表允许购买 |
+| SaaS 开启、匿名访问 `/` | 内部改写到首页，正常渲染时返回 200，不产生登录/定价重定向 |
+| 已有登录会话访问 `/` | 保留原工作台导航；会话真实性仍由既有认证流程处理 |
+| SaaS 未开启、匿名访问 `/` | 保留上游自托管的登录导航，不改写到营销首页 |
+| `/home/...`、`/pricing/...` 等其他路径 | 不因公开首页而放宽认证；明确配置为公开的其他既有路径仍按原规则处理 |
+
+首页和定价页都通过 `apps/frontend/src/server/supdance-public-config.ts` 中的 `getSupdancePublicConfig()` 读取展示配置。该模块使用 `server-only`，只向客户端传递明确挑选的渠道显示名、是否接受新客户、公开政策/源码链接、支持邮箱与能力布尔值；不传递完整环境变量或支付、模型、平台密钥。渠道仍来自 allowlist、完整凭证和隐藏名单的共同判断，购买资格仍要求 SaaS 配置检查通过且至少存在一个可连接渠道。
+
+**首页改造不新增密钥或环境变量要求。** 未配置供应商密钥时可以展示基础功能与受限预览；要开放注册/订阅、社交连接或 AI 功能，仍需满足现有 SaaS 配置和对应平台验收条件，不能把“不需要新密钥”理解为服务器可以省略已有必填项。首页、定价页的法律链接、客服与能力状态必须一致。
+
+首页参考 Postiz 的区块节奏，使用 SupDance 品牌和自己的服务说明。可交互日历与工作流是自行实现的产品示例，标明示例用途，不调用真实发布接口，也不展示伪造的发布成功、客户评价或平台审核结果。AI 媒体功能按 `getSupdanceCapabilities()` 展示；MCP/API 为代码已有能力，其对外地址、OAuth 接入和客户端兼容性仍须单独验证，不因首页增加介绍而成为已验收服务。
+
+### 订阅金额
 
 使用已有四档套餐标识，美元计价。金额来自本次基线 `pricing.ts`，不复制官网四舍五入后的近似月价：
 
@@ -108,7 +128,7 @@ Bluesky、WordPress、Dev.to、Medium 等现有适配器有用户密码、应用
 
 订阅页面接入路径：
 
-1. 公开 `/pricing` 展示套餐；CTA 使用本站 `/billing?plan=STANDARD&period=MONTHLY` 这类路径。
+1. 公开首页引导到本站 `/pricing`；定价页展示套餐，CTA 使用本站 `/billing?plan=STANDARD&period=MONTHLY` 这类路径。
 2. 未登录访问 `/billing` 时，SaaS 登录处理将经校验的同源返回地址带到 `/auth`，登录后恢复套餐选择。
 3. `FirstBillingComponent` 仅解析白名单套餐与周期。选择套餐或恢复 URL **不自动创建付费订阅**；用户继续进入既有 Checkout 确认。
 4. 已登录用户在当前组织的账单页管理订阅。是否具备管理员权限、是否已订阅或可试用由服务端判断。
@@ -121,7 +141,7 @@ Bluesky、WordPress、Dev.to、Medium 等现有适配器有用户密码、应用
 
 既有套餐把 `posts_per_month` 设置为 `1000000`；这是应用内额度，**不是平台允许无限发布，也不是运营成本无限承担**。AI 图片/视频/剪辑额度只是配置能力，真实 provider 密钥、计费与生成链路未验证前不得标为已可用。团队功能用布尔权益表达，不能自行编造无限席位承诺。
 
-公开定价页与账单页使用服务端挑选的 `supdanceCapabilities` 布尔值显示 AI、图片、视频、剪辑及编辑器；这些值由已有运行依赖配置计算，不包含密钥，也不进行外部调用验证。SaaS 账单 FAQ 与付款说明采用自己的服务事实，说明自动续费和取消不等于退款。普通自托管模式保留上游展示分支。
+公开首页、定价页与账单页使用服务端挑选的能力布尔值显示 AI、图片、视频、剪辑及编辑器；这些值由已有运行依赖配置计算，不包含密钥，也不进行外部调用验证。SaaS 账单 FAQ 与付款说明采用自己的服务事实，说明自动续费和取消不等于退款。普通自托管模式保留上游展示分支。
 
 ### 订阅状态与 webhook
 
@@ -160,6 +180,25 @@ SaaS 模式的订阅创建、更新、删除、暂停、恢复及付款成功/�
 当前基线 `LICENSE` 为 AGPL-3.0。开源代码允许在遵守许可证条件下用于收费服务；修改后的联网服务应显著提供获取对应源码的入口，保留版权和许可证并说明修改。源代码链接应可定位**正在运行的提交**，含必要构建和部署说明；密钥、客户数据和数据库备份不能混入公开源码。
 
 Postiz 的平台开发者应用审批、商标、官网文案和独立素材不会随 fork 自动转让。这里采用自有 SupDance 品牌和自有应用，保留必要的开源说明。引用许可证不等于对特定司法管辖区作全面法律结论。
+
+### 首页静态资源与来源
+
+首页结构参考用户指定的 <https://postiz.com/>。品牌使用仓库中的 `apps/frontend/public/supdance-go.svg` 与 `apps/frontend/src/components/supdance/brand.tsx`，平台标识复用仓库已有图标；未将 Postiz 的客户头像、客户证言或品牌标识复制为 SupDance 背书。
+
+以下四个纯装饰 SVG 从参考站实际下载，来源记录于 2026-12-03：
+
+| 仓库文件 | 原始 URL |
+| --- | --- |
+| `apps/frontend/public/supdance-home-doodle-left.svg` | <https://postiz.com/_next/static/media/doodle-main-left.98e56700.svg> |
+| `apps/frontend/public/supdance-home-doodle-right.svg` | <https://postiz.com/_next/static/media/doodle-main-right.256ec79f.svg> |
+| `apps/frontend/public/supdance-home-underline.svg` | <https://postiz.com/_next/static/media/inoneplace-underline.ef40a697.svg> |
+| `apps/frontend/public/supdance-home-faq-underline.svg` | <https://postiz.com/_next/static/media/questions-underline.6c40bad1.svg> |
+
+本节记录来源，不将独立官网素材认定为自动获得应用仓库的 AGPL 授权；本次未取得这四个文件的单独许可证声明。公开发布前应记录可使用的依据，或替换为自行绘制的装饰。作为装饰渲染时不赋予虚构业务含义，也不承担品牌/客户背书作用。
+
+保留根目录 `LICENSE` 和相应版权说明。现有 Plus Jakarta Sans 字体附带 `apps/frontend/src/fonts/plus-jakarta-sans/OFL.txt`，分发字体时保留其中的版权与 SIL OFL 声明。首页及定价页均提供对应部署版本的源码入口，不因品牌改造删掉必要的开源归属。
+
+### 上游同步
 
 本次核对时自有版本与上游共同基线为 `ef949c0`。后续流程：
 

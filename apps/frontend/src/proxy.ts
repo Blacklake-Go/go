@@ -44,13 +44,21 @@ export async function proxy(request: NextRequest) {
     topResponse.headers.set(cookieName, lng);
   }
 
-  // One public route; do not weaken authentication for the rest of the app.
-  if (nextUrl.pathname === '/pricing') {
+  // Only these exact marketing paths are public; their subpaths stay protected.
+  if (nextUrl.pathname === '/home' || nextUrl.pathname === '/pricing') {
     return topResponse;
   }
   if (isSupdanceSaasEnabled() && !authCookie) {
     if (nextUrl.pathname === '/') {
-      return NextResponse.redirect(new URL('/pricing', nextUrl.href));
+      const homeUrl = nextUrl.clone();
+      homeUrl.pathname = '/home';
+      const response = NextResponse.rewrite(homeUrl, {
+        request: { headers: requestHeaders },
+      });
+      if (lng) {
+        response.headers.set(cookieName, lng);
+      }
+      return response;
     }
     if (nextUrl.pathname === '/billing') {
       const selection = parseSupdancePlanSelection(nextUrl.searchParams);

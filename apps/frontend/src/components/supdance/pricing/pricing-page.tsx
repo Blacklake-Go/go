@@ -8,7 +8,10 @@ import {
   type SupdanceBillingPeriod,
   type SupdancePlanId,
 } from '@gitroom/helpers/supdance/plan-selection';
-import { SupdanceBrand } from '../brand';
+import {
+  SupdanceMarketingFooter,
+  SupdanceMarketingHeader,
+} from '../marketing/marketing-shell';
 import styles from './pricing.module.css';
 
 export interface SupdancePricingPlan extends PricingInnerInterface {
@@ -469,34 +472,11 @@ export function SupdancePricingPage(props: SupdancePricingProps) {
       <a className={styles.skipLink} href="#plans">
         跳至订阅方案
       </a>
-      <header className={styles.header}>
-        <a
-          className={styles.brand}
-          href="/pricing"
-          aria-label="SupDance GO 订阅方案"
-        >
-          <SupdanceBrand />
-        </a>
-        <nav className={styles.navigation} aria-label="主要导航">
-          <a href="#plans">订阅方案</a>
-          <a href="#compare">功能对比</a>
-          <a href="#faq">常见问题</a>
-        </nav>
-        <div className={styles.headerActions}>
-          <a className={styles.login} href="/auth/login">
-            登录
-          </a>
-          {(props.acceptingCustomers || contactHref) && (
-            <a
-              className={styles.headerCta}
-              href={props.acceptingCustomers ? '/auth' : contactHref}
-            >
-              {props.acceptingCustomers ? '开始使用' : '联系我们'}
-              <Arrow />
-            </a>
-          )}
-        </div>
-      </header>
+      <SupdanceMarketingHeader
+        active="pricing"
+        acceptingCustomers={props.acceptingCustomers}
+        supportEmail={props.supportEmail}
+      />
       <main>
         <section className={styles.hero} aria-labelledby="pricing-title">
           <svg
@@ -632,26 +612,12 @@ export function SupdancePricingPage(props: SupdancePricingProps) {
           )}
         </section>
       </main>
-      <footer className={styles.footer}>
-        <div>
-          <a className={styles.brand} href="/pricing">
-            <SupdanceBrand />
-          </a>
-          <p>从故事到成片，从创作到发布。</p>
-        </div>
-        <nav aria-label="页脚导航">
-          {contactHref && <a href={contactHref}>联系我们</a>}
-          {props.termsUrl && <a href={props.termsUrl}>服务条款</a>}
-          {props.privacyUrl && <a href={props.privacyUrl}>隐私政策</a>}
-          <a href={props.sourceUrl} target="_blank" rel="noreferrer">
-            源代码 · AGPL-3.0
-          </a>
-        </nav>
-        <div className={styles.footerBottom}>
-          <span>SupDance GO</span>
-          <span>基于 Postiz 开源软件构建 · 独立运营服务</span>
-        </div>
-      </footer>
+      <SupdanceMarketingFooter
+        termsUrl={props.termsUrl}
+        privacyUrl={props.privacyUrl}
+        sourceUrl={props.sourceUrl}
+        supportEmail={props.supportEmail}
+      />
     </div>
   );
 }
