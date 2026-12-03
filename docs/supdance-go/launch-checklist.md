@@ -72,7 +72,8 @@ node --experimental-strip-types --test tests/supdance/*.test.mjs
 | --- | --- |
 | SaaS 开启、匿名 `GET /` | 200 首页内容，浏览器路径仍为 `/`；不返回到 `/home`、`/pricing` 或 `/auth` 的外部重定向 |
 | SaaS 开启、匿名 `GET /?utm_source=preview` | 仍是首页；rewrite 保留原查询参数和语言请求头 |
-| SaaS 关闭、`SUPDANCE_PUBLIC_HOMEPAGE=true`、匿名 `GET /` | 200 首页内容，无登录重定向；未配置 Stripe 时也能展示，公开配置仍为不可购买 |
+| SaaS 关闭、`SUPDANCE_PUBLIC_SITE=true`、匿名 `GET /` | 200 首页内容，无登录重定向；未配置 Stripe 时也能展示，公开配置仍为不可购买 |
+| 首页开启、匿名根请求带 `org`、`provider` 或 `returnUrl`（含空值） | 继续跳转原认证入口并保留参数，不被营销首页截断；普通 `utm_*` 参数仍显示首页 |
 | 任意模式、匿名 `GET /home` | 200 产品首页；这是精确公开路径 |
 | 任意模式、匿名 `GET /pricing?period=YEARLY` | 200，年付状态与四档实际年总额正确 |
 | 任意模式、匿名 `GET /home/private`、`/pricing/private` | 不能因为首页公开而直接返回受保护页面；仍按既有规则要求登录 |
@@ -101,7 +102,9 @@ node --experimental-strip-types --test tests/supdance/*.test.mjs
 
 ## B. 公开首页、定价和购买流程
 
-- [ ] 只发布产品页面时，沿用当前 SaaS 模式，仅设置可选 `SUPDANCE_PUBLIC_HOMEPAGE=true`；不因页面部署关闭已有 SaaS 保护或替换原有密钥。已有 SaaS 模式无需该开关也会展示首页。
+- [ ] 只发布产品页面时，沿用当前 SaaS 模式，仅设置可选 `SUPDANCE_PUBLIC_SITE=true`；不因页面部署关闭已有 SaaS 保护或替换原有密钥。已有 SaaS 模式无需该开关也会展示首页。
+- [ ] 核对并沿用现有 `SUPDANCE_PUBLIC_ASSET_PREFIX`；按实际发布目录在构建阶段设置前缀，HTML 与 JS/CSS 使用同一版本。验证根路径 SVG／平台图标仍可访问，不将 `.next/` 服务端文件上传到公开目录。
+- [ ] 本次只更新营销层，保留线上登录／登出、X／TikTok、日历和 Checkout 的并行改动；不能将 `main` 整包替换线上前后端当作页面发布。页脚源码链接不等同完整生产进程版本，核对实际镜像／目录并保留旧营销版本回退。
 - [ ] 首页 `/home`、SaaS 匿名根路径 rewrite 与共享公开配置通过上方 HTTP 矩阵；首页可见不代表 SaaS 已部署上线或已可收费。
 - [ ] 首页与定价页复用同一个公开配置模块，渠道/政策/客服/AI 能力状态一致；新增首页不要求新密钥，也不放宽现有必填配置。
 - [ ] 首页日历/工作流标明示例且不执行真实操作；没有虚构客户、增长指标、连接器上架或平台审核完成声明。

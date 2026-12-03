@@ -77,7 +77,7 @@ const origin = 'https://go.example.test';
 const request = (url, headers) => new NextRequest(origin + url, { headers });
 const envKeys = [
   'SUPDANCE_SAAS_MODE',
-  'SUPDANCE_PUBLIC_HOMEPAGE',
+  'SUPDANCE_PUBLIC_SITE',
   'FRONTEND_URL',
   'IS_GENERAL',
 ];
@@ -103,7 +103,7 @@ async function withEnvironment(values, run) {
 
 test('self-hosted root keeps login navigation unless homepage is explicitly enabled', async () => {
   for (const flag of [undefined, 'false', 'TRUE', '1']) {
-    await withEnvironment({ SUPDANCE_PUBLIC_HOMEPAGE: flag }, async () => {
+    await withEnvironment({ SUPDANCE_PUBLIC_SITE: flag }, async () => {
       const response = await proxy(request('/'));
       assert.equal(isRewrite(response), false);
       assert.equal(new URL(response.headers.get('location')).pathname, '/auth');
@@ -114,7 +114,7 @@ test('self-hosted root keeps login navigation unless homepage is explicitly enab
 test('homepage-only mode renders the anonymous root without requiring SaaS credentials', async () => {
   const env = {
     SUPDANCE_SAAS_MODE: 'false',
-    SUPDANCE_PUBLIC_HOMEPAGE: 'true',
+    SUPDANCE_PUBLIC_SITE: 'true',
   };
   assert.doesNotThrow(() => assertSupdanceSaasConfiguration(env));
   assert.equal(isSupdanceSaasEnabled(env), false);
@@ -141,7 +141,7 @@ test('homepage-only mode renders the anonymous root without requiring SaaS crede
 test('SaaS retains its homepage even when the independent flag is disabled', async () => {
   for (const flag of [undefined, 'false', 'true']) {
     await withEnvironment(
-      { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_PUBLIC_HOMEPAGE: flag },
+      { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_PUBLIC_SITE: flag },
       async () => {
         const response = await proxy(request('/'));
         assert.equal(getRewrittenUrl(response), origin + '/home');
@@ -150,10 +150,38 @@ test('SaaS retains its homepage even when the independent flag is disabled', asy
   }
 });
 
+test('root invitation, provider and login-return parameters keep their auth flow', async () => {
+  for (const mode of ['false', 'true']) {
+    await withEnvironment(
+      { SUPDANCE_SAAS_MODE: mode, SUPDANCE_PUBLIC_SITE: 'true' },
+      async () => {
+        for (const [key, value] of [
+          ['org', 'synthetic-org'],
+          ['provider', 'google'],
+          ['returnUrl', origin + '/billing'],
+        ]) {
+          for (const parameterValue of [value, '']) {
+            const query = new URLSearchParams({
+              [key]: parameterValue,
+              utm_source: 'invitation',
+            });
+            const response = await proxy(request('/?' + query));
+            assert.equal(isRewrite(response), false, key);
+            const login = new URL(response.headers.get('location'));
+            assert.equal(login.pathname, '/auth', key);
+            assert.equal(login.searchParams.get(key), parameterValue, key);
+            assert.equal(login.searchParams.get('utm_source'), 'invitation');
+          }
+        }
+      }
+    );
+  }
+});
+
 test('authenticated root keeps the existing workspace for every accepted auth transport', async () => {
   for (const saas of ['false', 'true']) {
     await withEnvironment(
-      { SUPDANCE_SAAS_MODE: saas, SUPDANCE_PUBLIC_HOMEPAGE: 'true' },
+      { SUPDANCE_SAAS_MODE: saas, SUPDANCE_PUBLIC_SITE: 'true' },
       async () => {
         for (const [url, headers] of [
           ['/', { cookie: 'auth=synthetic' }],
@@ -183,7 +211,7 @@ test('authenticated root keeps the existing workspace for every accepted auth tr
 test('public marketing paths stay exact and protected paths still require login', async () => {
   for (const env of [
     {},
-    { SUPDANCE_PUBLIC_HOMEPAGE: 'true' },
+    { SUPDANCE_PUBLIC_SITE: 'true' },
     { SUPDANCE_SAAS_MODE: 'true' },
   ]) {
     await withEnvironment(env, async () => {
@@ -215,7 +243,7 @@ test('public marketing paths stay exact and protected paths still require login'
 test('homepage-only mode does not enable SaaS billing return handling', async () => {
   for (const mode of [undefined, 'false']) {
     await withEnvironment(
-      { SUPDANCE_SAAS_MODE: mode, SUPDANCE_PUBLIC_HOMEPAGE: 'true' },
+      { SUPDANCE_SAAS_MODE: mode, SUPDANCE_PUBLIC_SITE: 'true' },
       async () => {
         const response = await proxy(
           request('/billing?plan=TEAM&period=YEARLY')
@@ -231,7 +259,7 @@ test('homepage-only mode does not enable SaaS billing return handling', async ()
 
 test('SaaS billing still validates selection and pins the login return origin', async () => {
   await withEnvironment(
-    { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_PUBLIC_HOMEPAGE: 'false' },
+    { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_PUBLIC_SITE: 'false' },
     async () => {
       for (const [query, expected] of [
         ['plan=TEAM&period=YEARLY', '/billing?plan=TEAM&period=YEARLY'],

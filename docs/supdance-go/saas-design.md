@@ -33,7 +33,7 @@
 ### 显式模式
 
 - `SUPDANCE_SAAS_MODE=true` 才启用 SupDance SaaS 策略；`false` 或未设置保留上游自托管行为。拼写错误应被启动校验拒绝。
-- `SUPDANCE_PUBLIC_HOMEPAGE=true` 可独立将匿名根路径指向产品首页，默认不启用。它不改变 SaaS 策略、平台连接、注册设置或购买资格；SaaS 模式本身始终启用首页，不受该开关的 `false` 值影响。
+- `SUPDANCE_PUBLIC_SITE=true` 可独立将匿名根路径指向产品首页，默认不启用。它不改变 SaaS 策略、平台连接、注册设置或购买资格；SaaS 模式本身始终启用首页，不受该开关的 `false` 值影响。
 - SaaS 模式下，backend 与 orchestrator 在创建应用前检查关键配置。缺少 Stripe 配置时拒绝启动，避免误入上游“未配置支付即不限制套餐”的自托管模式。
 - `SUPDANCE_MANAGED_PROVIDERS` 是逗号分隔的 provider 标识列表。空列表代表不开放新的社交连接。只有在名单中、属于已支持的统一凭证 provider、凭证组完整且未被 `HIDDEN_PROVIDERS` 隐藏的渠道才可连接；公开页面与购买门禁复用 `getSupdanceConnectableProviders` 的结果。
 - 可连接渠道数为零时，新组织创建 Checkout 会被服务端拒绝，包括直接调用 `/billing/subscribe` 与 `/billing/embedded`。已有订阅的管理和取消仍可继续；该保护不证明渠道已通过平台审核。
@@ -98,13 +98,14 @@ Bluesky、WordPress、Dev.to、Medium 等现有适配器有用户密码、应用
 
 ### 公开入口与共享配置
 
-新增公开产品首页 `/home`，与已有 `/pricing`、`/auth`、`/billing` 使用同一应用与 SaaS 配置，不另建营销服务或另一套账号/支付系统。开启 SaaS 模式或独立设置 `SUPDANCE_PUBLIC_HOMEPAGE=true` 后，匿名访问精确根路径 `/` 时，proxy 将请求 **rewrite 到 `/home`**：浏览器地址保留 `/`，原查询参数与语言请求头继续传入；这不是先跳到 `/pricing` 的旧行为。
+新增公开产品首页 `/home`，与已有 `/pricing`、`/auth`、`/billing` 使用同一应用与 SaaS 配置，不另建营销服务或另一套账号/支付系统。开启 SaaS 模式或独立设置 `SUPDANCE_PUBLIC_SITE=true` 后，匿名访问精确根路径 `/` 时，proxy 将请求 **rewrite 到 `/home`**：浏览器地址保留 `/`，普通查询参数与语言请求头继续传入。含有 `org`、`provider` 或 `returnUrl` 查询参数的根请求继续走原认证流程，避免截断邀请、平台登录或登录回跳；这不是先跳到 `/pricing` 的旧行为。
 
 | 请求与模式 | 预期行为 |
 | --- | --- |
 | 任意模式直接访问 `/home` 或 `/pricing` | 精确路径公开，可展示产品与配置未齐备时的说明；不代表允许购买 |
 | SaaS 开启、匿名访问 `/` | 内部改写到首页，正常渲染时返回 200，不产生登录/定价重定向 |
-| SaaS 关闭、仅 `SUPDANCE_PUBLIC_HOMEPAGE=true`、匿名访问 `/` | 同样展示首页；不要求 Stripe 配置，不启用 SaaS 购买或托管平台策略 |
+| SaaS 关闭、仅 `SUPDANCE_PUBLIC_SITE=true`、匿名访问 `/` | 同样展示首页；不要求 Stripe 配置，不启用 SaaS 购买或托管平台策略 |
+| 匿名根请求带 `org`、`provider` 或 `returnUrl`，包括空值 | 不改写到首页，保留原认证导航；普通 `utm_*` 参数不阻止首页展示 |
 | 已有登录会话访问 `/` | 保留原工作台导航；会话真实性仍由既有认证流程处理 |
 | SaaS 与独立首页开关均未开启、匿名访问 `/` | 保留上游自托管的登录导航，不改写到营销首页 |
 | `/home/...`、`/pricing/...` 等其他路径 | 不因公开首页而放宽认证；明确配置为公开的其他既有路径仍按原规则处理 |
@@ -114,7 +115,13 @@ Bluesky、WordPress、Dev.to、Medium 等现有适配器有用户密码、应用
 
 **首页改造不新增密钥要求。** 独立首页开关是可选部署配置；未配置 Stripe 或供应商密钥时可以先展示首页与不可购买的订阅页。它不会将 `acceptingCustomers` 改为 `true`，也不改变现有注册设置。要开放 SaaS 订阅、社交连接或 AI 功能，仍需满足现有 SaaS 配置和对应平台验收条件，不能把“不需要新密钥”理解为服务器可以省略已有必填项。首页、定价页的法律链接、客服与能力状态必须一致。
 
-如果当前实例仍使用自托管模式，先发布页面时只需给前端运行环境增加 `SUPDANCE_PUBLIC_HOMEPAGE=true`，沿用原有 SaaS、认证、数据库、队列与密钥配置，并按现有部署方式重启或更新前端。已经运行 SaaS 的实例保持 `SUPDANCE_SAAS_MODE=true`，不要为了页面部署关闭原有收费保护。该配置支持 Node/容器的 Next.js 服务，不能通过静态导出代替实际 proxy 行为。
+如果当前实例仍使用自托管模式，可给前端运行环境设置 `SUPDANCE_PUBLIC_SITE=true`，沿用原有 SaaS、认证、数据库、队列与密钥配置。已经运行 SaaS 的实例保持 `SUPDANCE_SAAS_MODE=true`，不要为了页面部署关闭原有收费保护。该配置支持 Node/容器的 Next.js 服务，不能通过静态导出代替实际 proxy 行为。
+
+### 现有营销页面层的部署兼容
+
+生产页面所关联的并行提交 `f59a7c4f547d36a978c551bc3bea8b880f33f72c` 已使用 `SUPDANCE_PUBLIC_SITE` 与 `SUPDANCE_PUBLIC_ASSET_PREFIX`；本次保持这两个变量名。后者传入 Next 的 `assetPrefix`，用于构建时为 `/_next/static/` 的 JS/CSS 等资源增加现有发布前缀，例如 `/go-public/<release>`，并不将整个应用搬到该子路径，也不会改写 `public/` 图片地址。发布新的 HTML 时必须配套同一版本的静态资源，并确保新首页 SVG 与现有平台图标的根路径仍可访问；不要公开 `.next/` 的服务端文件。
+
+当前页面上线只更新营销层，必须先核对服务器实际进程与资源目录。该并行提交还包含登录／登出、X 回调、TikTok／日历和 Checkout 等独立改动，不能用本分支整包覆盖线上前后端而将这些改动回退。公开页面页脚的源码链接只是一项版本线索，不能代替实际后端镜像或进程版本核验。保留旧营销发布目录供回退，认证、工作台、发布 worker 与支付服务沿用当前生产版本。
 
 首页参考 Postiz 的区块节奏，使用 SupDance 品牌和自己的服务说明。可交互日历与工作流是自行实现的产品示例，标明示例用途，不调用真实发布接口，也不展示伪造的发布成功、客户评价或平台审核结果。AI 媒体功能按 `getSupdanceCapabilities()` 展示；MCP/API 为代码已有能力，其对外地址、OAuth 接入和客户端兼容性仍须单独验证，不因首页增加介绍而成为已验收服务。
 

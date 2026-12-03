@@ -49,11 +49,14 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
   // Marketing can go live before billing and managed providers are ready.
-  // This opt-in only changes the anonymous root, never the SaaS policy.
+  // Preserve invitation, provider and login-return flows on the root URL.
   if (
     !authCookie &&
     nextUrl.pathname === '/' &&
-    (isSupdanceSaasEnabled() || process.env.SUPDANCE_PUBLIC_HOMEPAGE === 'true')
+    (isSupdanceSaasEnabled() || process.env.SUPDANCE_PUBLIC_SITE === 'true') &&
+    !['org', 'provider', 'returnUrl'].some((key) =>
+      nextUrl.searchParams.has(key)
+    )
   ) {
     const homeUrl = nextUrl.clone();
     homeUrl.pathname = '/home';
