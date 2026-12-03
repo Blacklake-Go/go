@@ -3,6 +3,7 @@ import { withSentryConfig } from '@sentry/nextjs';
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  assetPrefix: process.env.SUPDANCE_PUBLIC_ASSET_PREFIX || undefined,
   experimental: {
     proxyTimeout: 90_000,
   },

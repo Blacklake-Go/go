@@ -47,11 +47,12 @@
 
 新增 `/home`、匿名根路径 rewrite 和共享公开配置后，不能沿用前阶段构建/HTTP 结果作为新文件树的通过证明。本轮已重新验证：12组proxy/公开配置检查、8组共享导航DOM行为检查、23项真实Next dev HTTP检查（SaaS开启14项/关闭9项）及8个根文件和依赖的局部TypeScript检查均通过。桌面、390px、320px和768px布局及关键交互证据见根目录 `design-qa.md`。本地默认Turbopack生产构建编译成功后，在全量TypeScript阶段被环境终止（exit137），这次尝试不算生产构建成功；完整生产构建以PR所记录的最终提交CI为准。下面保留可复核命令及预发布矩阵。
 
-现有 `.github/workflows/supdance-saas.yml` 的 `apps/frontend/**` 已覆盖首页、共享服务端模块、proxy 和静态资源；专项测试运行 `tests/supdance/*.test.mjs`。当前仓库没有独立的首页 HTTP 冒烟脚本，48 项专项测试不等同于下方路由矩阵已通过。仅修改本文件等文档不会命中该工作流的路径过滤，代码变化或手动触发时再查看对应结果。
+现有 `.github/workflows/supdance-saas.yml` 的 `apps/frontend/**` 已覆盖首页、共享服务端模块、proxy 和静态资源；专项测试运行 `tests/supdance/*.test.mjs`。新增 `tests/frontend/supdance-homepage-routing.test.cjs` 在已安装依赖的 application job 中运行，调用实际 proxy、公开配置与 NextRequest/NextResponse，覆盖独立首页开关、登录工作台、精确公开路径与 SaaS 专属 billing 分支。它阻断内部 API 调用，不代替真实会话或下方实际 HTTP 验收。当前仓库没有独立的首页 HTTP 冒烟脚本，原有 48 项专项测试也不等同于下方路由矩阵已通过。仅修改本文件等文档不会命中该工作流的路径过滤，代码变化或手动触发时再查看对应结果。
 
 在项目声明的 Node 22.23.4 / pnpm 10.6.1 环境中，从仓库根目录执行：
 
 ```sh
+node --test tests/frontend/supdance-homepage-routing.test.cjs
 pnpm exec tsc --project apps/frontend/tsconfig.json --noEmit
 pnpm --dir apps/frontend run build
 git diff --check
@@ -65,18 +66,21 @@ node --experimental-strip-types --test tests/supdance/*.test.mjs
 
 生产构建使用前端包自身的 `pnpm run build`，保留 `prebuild` 生命周期与默认 bundler；不为首页验证改用曾失败的强制 `--webpack` 路径。已有 CI 会继续构建 backend/orchestrator；完整项目构建入口仍为根目录 `pnpm run build`。生成 Prisma Client 是类型/构建准备，不需要执行数据库迁移。
 
-真实 HTTP 验证应启动实际 Next.js 服务，先禁止自动跟随重定向以观察响应，再检查最终页面。分别使用 SaaS 开启与关闭两组隔离配置，不用真实服务器密钥、付费请求或发布任务作为页面测试前提。
+真实 HTTP 验证应启动实际 Next.js 服务，先禁止自动跟随重定向以观察响应，再检查最终页面。分别使用 SaaS 开启、仅独立首页开启、两个开关均关闭三组隔离配置，不用真实服务器密钥、付费请求或发布任务作为页面测试前提。
 
 | 模式与请求 | 应核对的真实结果 |
 | --- | --- |
 | SaaS 开启、匿名 `GET /` | 200 首页内容，浏览器路径仍为 `/`；不返回到 `/home`、`/pricing` 或 `/auth` 的外部重定向 |
 | SaaS 开启、匿名 `GET /?utm_source=preview` | 仍是首页；rewrite 保留原查询参数和语言请求头 |
+| SaaS 关闭、`SUPDANCE_PUBLIC_SITE=true`、匿名 `GET /` | 200 首页内容，无登录重定向；未配置 Stripe 时也能展示，公开配置仍为不可购买 |
+| 首页开启、匿名根请求带 `org`、`provider` 或 `returnUrl`（含空值） | 继续跳转原认证入口并保留参数，不被营销首页截断；普通 `utm_*` 参数仍显示首页 |
 | 任意模式、匿名 `GET /home` | 200 产品首页；这是精确公开路径 |
 | 任意模式、匿名 `GET /pricing?period=YEARLY` | 200，年付状态与四档实际年总额正确 |
 | 任意模式、匿名 `GET /home/private`、`/pricing/private` | 不能因为首页公开而直接返回受保护页面；仍按既有规则要求登录 |
 | SaaS 开启、匿名 `GET /billing?plan=TEAM&period=YEARLY` | 登录重定向包含经过白名单校验的套餐/周期；`returnUrl` 使用部署 `FRONTEND_URL` 的公开同源地址 |
 | SaaS 开启、匿名 `GET /billing?plan=FREE&period=INVALID` | 非法套餐/周期被清理，不保留任意金额、套餐或外部跳转 |
-| SaaS 关闭、匿名 `GET /` | 保留原自托管登录导航，不改写到首页 |
+| SaaS 与独立首页开关均关闭、匿名 `GET /` | 保留原自托管登录导航，不改写到首页 |
+| 仅独立首页开启、匿名 `GET /billing?plan=TEAM&period=YEARLY` | 保留原自托管登录导航，不进入 SaaS 专属套餐回跳分支 |
 | 已登录用户 `GET /` | 保留原工作台导航；合成 Cookie 仅能验证 proxy 分支，不能代替真实会话验收 |
 | 配置缺失或零可连接渠道 | 首页和定价页的不可购买状态一致；不从首页绕过既有购买门禁 |
 | `/home` 与 `/pricing` 的 HTML/RSC 响应 | 只含公开配置投影；以合成秘密标记检查不会出现 Stripe secret、社交 client secret、AI key 或完整环境变量 |
@@ -91,13 +95,16 @@ node --experimental-strip-types --test tests/supdance/*.test.mjs
 - [ ] 使用项目声明的 Node 22.23.4，在预发布运行 `node --experimental-strip-types --env-file=/secure/path/go.saas.env scripts/supdance-saas-doctor.mjs`（替换为实际受控环境文件）。报告 `mode=saas` 且 `configurationReady=true`；只输出字段问题，不打印秘密值。
 - [ ] `SUPDANCE_SAAS_MODE=true`；先令 `SUPDANCE_MANAGED_PROVIDERS` 为空，证明默认没有新连接入口。
 - [ ] 验证缺 Stripe key、test/live 混用、缺数据库/Redis 地址、无加密 provider、非 HTTPS 公共地址、缺源码/政策地址、非空 `NOT_SECURED` 会拒绝 SaaS 启动。
-- [ ] 验证未设置或 `SUPDANCE_SAAS_MODE=false` 保持上游自托管行为，且不会被错误当作正式 SaaS 发行配置。
+- [ ] 验证未设置或 `SUPDANCE_SAAS_MODE=false` 保持上游自托管服务策略，且不会被错误当作正式 SaaS 发行配置；独立首页默认关闭，显式开启时仅改变匿名根路径展示。
 - [ ] `FRONTEND_URL`、公开 API 地址、反向代理、跨域/Cookie 与文件公网地址相互一致。密钥只注入受控服务器进程。
 - [ ] `SUPDANCE_PRIVACY_URL`、`SUPDANCE_TERMS_URL` 对应由实际运营主体审核的正式页面，覆盖数据删除/撤权；`SUPDANCE_SOURCE_URL` 能定位部署提交，公开可访问。客服邮箱配置正确。
 - [ ] 将 `SUPDANCE_TEST_REDIS_URL` 指向一次性隔离 Redis，再运行 `node --experimental-strip-types --test tests/supdance/*.test.mjs`，保留结果并确认没有跳过 Redis 项目。未设置此变量时 Redis 测试会明确跳过；不要连接生产 Redis。合成配置/Stripe 测试及 Redis 协议测试不证明平台授权、真实支付、数据库隔离或审核已通过。
 
 ## B. 公开首页、定价和购买流程
 
+- [ ] 只发布产品页面时，沿用当前 SaaS 模式，仅设置可选 `SUPDANCE_PUBLIC_SITE=true`；不因页面部署关闭已有 SaaS 保护或替换原有密钥。已有 SaaS 模式无需该开关也会展示首页。
+- [ ] 核对并沿用现有 `SUPDANCE_PUBLIC_ASSET_PREFIX`；按实际发布目录在构建阶段设置前缀，HTML 与 JS/CSS 使用同一版本。验证根路径 SVG／平台图标仍可访问，不将 `.next/` 服务端文件上传到公开目录。
+- [ ] 本次只更新营销层，保留线上登录／登出、X／TikTok、日历和 Checkout 的并行改动；不能将 `main` 整包替换线上前后端当作页面发布。页脚源码链接不等同完整生产进程版本，核对实际镜像／目录并保留旧营销版本回退。
 - [ ] 首页 `/home`、SaaS 匿名根路径 rewrite 与共享公开配置通过上方 HTTP 矩阵；首页可见不代表 SaaS 已部署上线或已可收费。
 - [ ] 首页与定价页复用同一个公开配置模块，渠道/政策/客服/AI 能力状态一致；新增首页不要求新密钥，也不放宽现有必填配置。
 - [ ] 首页日历/工作流标明示例且不执行真实操作；没有虚构客户、增长指标、连接器上架或平台审核完成声明。

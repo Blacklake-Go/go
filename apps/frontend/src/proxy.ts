@@ -48,18 +48,27 @@ export async function proxy(request: NextRequest) {
   if (nextUrl.pathname === '/home' || nextUrl.pathname === '/pricing') {
     return topResponse;
   }
-  if (isSupdanceSaasEnabled() && !authCookie) {
-    if (nextUrl.pathname === '/') {
-      const homeUrl = nextUrl.clone();
-      homeUrl.pathname = '/home';
-      const response = NextResponse.rewrite(homeUrl, {
-        request: { headers: requestHeaders },
-      });
-      if (lng) {
-        response.headers.set(cookieName, lng);
-      }
-      return response;
+  // Marketing can go live before billing and managed providers are ready.
+  // Preserve invitation, provider and login-return flows on the root URL.
+  if (
+    !authCookie &&
+    nextUrl.pathname === '/' &&
+    (isSupdanceSaasEnabled() || process.env.SUPDANCE_PUBLIC_SITE === 'true') &&
+    !['org', 'provider', 'returnUrl'].some((key) =>
+      nextUrl.searchParams.has(key)
+    )
+  ) {
+    const homeUrl = nextUrl.clone();
+    homeUrl.pathname = '/home';
+    const response = NextResponse.rewrite(homeUrl, {
+      request: { headers: requestHeaders },
+    });
+    if (lng) {
+      response.headers.set(cookieName, lng);
     }
+    return response;
+  }
+  if (isSupdanceSaasEnabled() && !authCookie) {
     if (nextUrl.pathname === '/billing') {
       const selection = parseSupdancePlanSelection(nextUrl.searchParams);
       const path = selection.plan
