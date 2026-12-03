@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 源码与配置设计 | 已静态核对，本分支改造待整体验收 | 代码审查、页面预览 |
 | 本地专项自动测试 | 配置、套餐参数、合成 Stripe 状态及真实 Redis 的 state/租约协议测试已运行通过 | 证明被覆盖逻辑；不等同平台或支付端到端验收 |
-| 预发布构建与环境回归 | 本清单不预填通过 | 隔离环境部署 |
+| 生产构建与预发布环境回归 | GitHub 标准生产构建已通过；预发布环境回归未执行，见下方证据 | 隔离环境部署 |
 | 支付测试与真实平台授权 | 未执行 | 完成后才可邀请小范围试用 |
 | 生产平台权限与正式支付 | 未核实 | 完成后才可对外收费与开放对应渠道 |
 
@@ -28,12 +28,20 @@
 | backend 与 orchestrator 的 Nest 构建 | 分别通过，Node heap 上限 4 GB |
 | 前端完整 TypeScript 检查 | `tsc --project apps/frontend/tsconfig.json --noEmit` 通过 |
 | 实际 Next.js HTTP 流程 | SaaS 开/关共 9 项通过：公开定价、首页跳转、有效套餐/周期保留、非法参数清理、非公开子路径仍需登录；以配置的 `FRONTEND_URL` 保持登录回跳同源 |
-| Next.js 生产构建 | 当前执行环境终止进程，退出码 137；**未通过**，需由 CI 或预发布重新完成 |
+| 本地 Next.js 生产构建 | 当前执行环境终止 `next build --webpack` 进程，退出码 137；此本地尝试未通过。后续 GitHub 标准生产构建的独立结果见下方 |
 | 桌面 UI | 实际 `SupdancePricingPage` 组件的静态构建在云浏览器渲染；四档方案、月/年双向切换、全年总额、FAQ 展开通过 |
 | 手机 UI | 390 × 844 iframe 视口；四张卡片为单栏，修复辅助文字造成的页面横向溢出，表格保留局部横向滚动，键盘与周期切换通过 |
 | 控制台 | 未见应用错误；浏览器扩展自身元数据错误不计为应用错误 |
 
 浏览器预览复用仓库组件，未挂接认证后端或 Stripe。预览按钮按未配置服务显示不可购买，不能据此声称真实 Checkout 或社交账号连接已通过。独立 Browser 插件因缺少 originating browser context 未能启动；最终使用受支持的 Sites 预览与云浏览器完成渲染验证。首次普通 localhost 无法连通，本机 Chromium 二进制也不可用；没有通过修改网络权限绕过这些限制。
+
+### GitHub CI 验证补充
+
+代码提交 `e7c5fb948fe6769b898414996de31c6157513498` 的 [标准 Build 工作流](https://github.com/Blacklake-Go/go/actions/runs/47097923236) 已成功：`pnpm run build` 依次完成前端、backend 与 orchestrator。前端使用项目包内的 `next build` 默认构建路径，日志包含成功编译、页面生成与 `/pricing` 路由。相同代码的 [SaaS 专项测试](https://github.com/Blacklake-Go/go/actions/runs/47098019972) 也已通过。
+
+新增 CI 首轮强制执行 `next build --webpack`，编译和 TypeScript 阶段通过，但收集原有 `/p/[id]` 页面数据时找不到 `browser/default-stylesheet.css`，该次构建失败。新增工作流现改为执行前端包自身的 `pnpm run build`，与项目生产构建的生命周期和默认 bundler 一致，继续保留固定 Node/pnpm、冻结依赖、前后端构建及专项测试。最新工作流结果以 PR 检查为准。
+
+上述证据仅证明这些代码提交的构建和所列自动测试，不表示已经完成预发布部署、真实数据库/队列回归、支付或平台授权验收。
 
 ## A. 预发布环境准备
 
