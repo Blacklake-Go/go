@@ -1,0 +1,270 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { createRequire } = require('node:module');
+const test = require('node:test');
+const ts = require('typescript');
+
+require('next/dist/server/node-environment');
+const { NextRequest } = require('next/server');
+const {
+  isRewrite,
+  getRewrittenUrl,
+  unstable_doesMiddlewareMatch,
+} = require('next/experimental/testing/server');
+
+const root = path.resolve(__dirname, '../..');
+const aliases = {
+  '@gitroom/helpers/': 'libraries/helpers/src/',
+  '@gitroom/react/': 'libraries/react-shared-libraries/src/',
+};
+const loaded = new Map();
+
+// Execute the actual TypeScript modules with the repo's path aliases. Next's
+// request/response implementation is real; only RSC's import marker and the
+// authenticated network dependency are replaced outside the Next runtime.
+function loadSource(filename) {
+  if (loaded.has(filename)) return loaded.get(filename).exports;
+  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    fileName: filename,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const module = { exports: {} };
+  loaded.set(filename, module);
+  const localRequire = (id) => {
+    if (id === 'server-only') return {};
+    if (id === '@gitroom/helpers/utils/internal.fetch') {
+      return {
+        internalFetch: async () => {
+          throw new Error('Routing checks must not call the application API');
+        },
+      };
+    }
+    const alias = Object.keys(aliases).find((prefix) => id.startsWith(prefix));
+    if (alias) {
+      return loadSource(
+        path.join(root, aliases[alias], `${id.slice(alias.length)}.ts`)
+      );
+    }
+    return createRequire(filename)(id);
+  };
+  const run = vm.runInThisContext(
+    `(function(require,module,exports,__dirname,__filename){${code}\n})`,
+    { filename }
+  );
+  run(localRequire, module, module.exports, path.dirname(filename), filename);
+  return module.exports;
+}
+
+const { proxy, config } = loadSource(
+  path.join(root, 'apps/frontend/src/proxy.ts')
+);
+const { getSupdancePublicConfig } = loadSource(
+  path.join(root, 'apps/frontend/src/server/supdance-public-config.ts')
+);
+const { assertSupdanceSaasConfiguration, isSupdanceSaasEnabled } = loadSource(
+  path.join(
+    root,
+    'libraries/helpers/src/configuration/supdance-saas.configuration.ts'
+  )
+);
+const origin = 'https://go.example.test';
+const request = (url, headers) => new NextRequest(origin + url, { headers });
+const envKeys = [
+  'SUPDANCE_SAAS_MODE',
+  'SUPDANCE_PUBLIC_HOMEPAGE',
+  'FRONTEND_URL',
+  'IS_GENERAL',
+];
+
+async function withEnvironment(values, run) {
+  const saved = Object.fromEntries(
+    envKeys.map((key) => [key, process.env[key]])
+  );
+  const env = { FRONTEND_URL: origin, IS_GENERAL: 'true', ...values };
+  for (const key of envKeys) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
+  try {
+    await run();
+  } finally {
+    for (const key of envKeys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+}
+
+test('self-hosted root keeps login navigation unless homepage is explicitly enabled', async () => {
+  for (const flag of [undefined, 'false', 'TRUE', '1']) {
+    await withEnvironment({ SUPDANCE_PUBLIC_HOMEPAGE: flag }, async () => {
+      const response = await proxy(request('/'));
+      assert.equal(isRewrite(response), false);
+      assert.equal(new URL(response.headers.get('location')).pathname, '/auth');
+    });
+  }
+});
+
+test('homepage-only mode renders the anonymous root without requiring SaaS credentials', async () => {
+  const env = {
+    SUPDANCE_SAAS_MODE: 'false',
+    SUPDANCE_PUBLIC_HOMEPAGE: 'true',
+  };
+  assert.doesNotThrow(() => assertSupdanceSaasConfiguration(env));
+  assert.equal(isSupdanceSaasEnabled(env), false);
+  assert.equal(getSupdancePublicConfig(env).acceptingCustomers, false);
+  assert.deepEqual(getSupdancePublicConfig(env).channels, []);
+  await withEnvironment(env, async () => {
+    const req = request('/?utm_source=campaign', { 'Accept-Language': 'fr' });
+    const response = await proxy(req);
+    assert.equal(isRewrite(response), true);
+    assert.equal(
+      getRewrittenUrl(response),
+      origin + '/home?utm_source=campaign'
+    );
+    assert.equal(response.headers.get('location'), null);
+    assert.equal(req.nextUrl.pathname, '/');
+    assert.equal(
+      response.headers.get('x-middleware-request-x-i18next-current-language'),
+      'fr'
+    );
+    assert.equal(response.headers.get('i18next'), 'fr');
+  });
+});
+
+test('SaaS retains its homepage even when the independent flag is disabled', async () => {
+  for (const flag of [undefined, 'false', 'true']) {
+    await withEnvironment(
+      { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_PUBLIC_HOMEPAGE: flag },
+      async () => {
+        const response = await proxy(request('/'));
+        assert.equal(getRewrittenUrl(response), origin + '/home');
+      }
+    );
+  }
+});
+
+test('authenticated root keeps the existing workspace for every accepted auth transport', async () => {
+  for (const saas of ['false', 'true']) {
+    await withEnvironment(
+      { SUPDANCE_SAAS_MODE: saas, SUPDANCE_PUBLIC_HOMEPAGE: 'true' },
+      async () => {
+        for (const [url, headers] of [
+          ['/', { cookie: 'auth=synthetic' }],
+          ['/', { auth: 'synthetic' }],
+          ['/?loggedAuth=synthetic', undefined],
+        ]) {
+          const response = await proxy(request(url, headers));
+          assert.equal(isRewrite(response), false);
+          assert.equal(
+            new URL(response.headers.get('location')).pathname,
+            '/launches'
+          );
+        }
+        delete process.env.IS_GENERAL;
+        const response = await proxy(
+          request('/', { cookie: 'auth=synthetic' })
+        );
+        assert.equal(
+          new URL(response.headers.get('location')).pathname,
+          '/analytics'
+        );
+      }
+    );
+  }
+});
+
+test('public marketing paths stay exact and protected paths still require login', async () => {
+  for (const env of [
+    {},
+    { SUPDANCE_PUBLIC_HOMEPAGE: 'true' },
+    { SUPDANCE_SAAS_MODE: 'true' },
+  ]) {
+    await withEnvironment(env, async () => {
+      for (const url of ['/home', '/pricing?period=YEARLY']) {
+        const response = await proxy(request(url));
+        assert.equal(response.headers.get('x-middleware-next'), '1', url);
+        assert.equal(response.headers.get('location'), null, url);
+      }
+      for (const url of [
+        '/home/private',
+        '/pricing/private',
+        '/homepage',
+        '/pricing-extra',
+        '/launches',
+        '/settings',
+      ]) {
+        const response = await proxy(request(url));
+        assert.equal(isRewrite(response), false, url);
+        assert.equal(
+          new URL(response.headers.get('location')).pathname,
+          '/auth',
+          url
+        );
+      }
+    });
+  }
+});
+
+test('homepage-only mode does not enable SaaS billing return handling', async () => {
+  for (const mode of [undefined, 'false']) {
+    await withEnvironment(
+      { SUPDANCE_SAAS_MODE: mode, SUPDANCE_PUBLIC_HOMEPAGE: 'true' },
+      async () => {
+        const response = await proxy(
+          request('/billing?plan=TEAM&period=YEARLY')
+        );
+        const login = new URL(response.headers.get('location'));
+        assert.equal(login.pathname, '/auth');
+        assert.equal(login.searchParams.has('returnUrl'), false);
+        assert.equal(isRewrite(response), false);
+      }
+    );
+  }
+});
+
+test('SaaS billing still validates selection and pins the login return origin', async () => {
+  await withEnvironment(
+    { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_PUBLIC_HOMEPAGE: 'false' },
+    async () => {
+      for (const [query, expected] of [
+        ['plan=TEAM&period=YEARLY', '/billing?plan=TEAM&period=YEARLY'],
+        ['plan=FREE&period=INVALID', '/billing'],
+      ]) {
+        const response = await proxy(
+          request(`/billing?${query}&returnUrl=https://evil.example`)
+        );
+        const login = new URL(response.headers.get('location'));
+        assert.equal(login.pathname, '/auth');
+        assert.equal(login.searchParams.get('returnUrl'), origin + expected);
+      }
+    }
+  );
+});
+
+test('the existing matcher includes page boundaries and excludes API and static files', () => {
+  for (const url of ['/', '/home', '/pricing', '/home/private', '/billing']) {
+    assert.equal(
+      unstable_doesMiddlewareMatch({ config, nextConfig: {}, url }),
+      true,
+      url
+    );
+  }
+  for (const url of [
+    '/api/user/self',
+    '/_next/static/app.js',
+    '/supdance-go.svg',
+  ]) {
+    assert.equal(
+      unstable_doesMiddlewareMatch({ config, nextConfig: {}, url }),
+      false,
+      url
+    );
+  }
+});

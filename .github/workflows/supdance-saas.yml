@@ -17,6 +17,7 @@ on:
       - 'libraries/nestjs-libraries/src/database/prisma/subscriptions/**'
       - 'libraries/react-shared-libraries/src/helpers/variable.context.tsx'
       - 'tests/supdance/**'
+      - 'tests/frontend/supdance-homepage-routing.test.cjs'
       - '.github/workflows/supdance-saas.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -98,6 +99,8 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Generate Prisma client without connecting to a database
         run: pnpm exec prisma generate --schema libraries/nestjs-libraries/src/database/prisma/schema.prisma
+      - name: Verify homepage and authentication routing
+        run: node --test tests/frontend/supdance-homepage-routing.test.cjs
       - name: Build API service
         working-directory: apps/backend
         env:
