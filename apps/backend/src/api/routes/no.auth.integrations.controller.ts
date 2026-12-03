@@ -28,6 +28,12 @@ import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/o
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import {
+  bindSupdancePageSelection,
+  consumeSupdanceOAuthState,
+  consumeSupdancePageSelection,
+} from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -63,7 +69,13 @@ export class NoAuthIntegrationsController {
     const integrationProvider =
       this._integrationManager.getSocialIntegration(integration);
 
-    const getCodeVerifier = integrationProvider.customFields
+    const saas = isSupdanceSaasEnabled();
+    const boundState = saas
+      ? await consumeSupdanceOAuthState(ioRedis, body.state, integration)
+      : null;
+    const getCodeVerifier = saas
+      ? boundState?.verifier
+      : integrationProvider.customFields
       ? 'none'
       : await ioRedis.get(`login:${body.state}`);
     if (!getCodeVerifier) {
@@ -74,14 +86,19 @@ export class NoAuthIntegrationsController {
       );
     }
 
-    const organization = await ioRedis.get(`organization:${body.state}`);
+    const organization = saas
+      ? boundState?.organization
+      : await ioRedis.get(`organization:${body.state}`);
     if (!organization) {
       throw new Error('Organization not found');
     }
 
     const org = await this._organizationService.getOrgById(organization);
+    if (saas && (!org || org.deletedAt)) {
+      throw new HttpException('Organization not found', 400);
+    }
 
-    if (!integrationProvider.customFields) {
+    if (!saas && !integrationProvider.customFields) {
       await ioRedis.del(`login:${body.state}`);
     }
 
@@ -337,6 +354,10 @@ export class NoAuthIntegrationsController {
             : undefined)
       );
 
+    if (saas && integrationProvider.isBetweenSteps && !refresh) {
+      await bindSupdancePageSelection(ioRedis, body.state, createUpdate.id);
+    }
+
     // lets the dashboard ask for a reconnect when a feature needs more
     if (scopes) {
       await this._integrationService
@@ -431,12 +452,23 @@ export class NoAuthIntegrationsController {
       throw new Error('Invalid state');
     }
 
-    const organization = await ioRedis.get(`organization:${body.state}`);
+    const organization = isSupdanceSaasEnabled()
+      ? await consumeSupdancePageSelection(ioRedis, body.state, id)
+      : await ioRedis.get(`organization:${body.state}`);
     if (!organization) {
+      if (isSupdanceSaasEnabled()) {
+        throw new HttpException(
+          'This page selection expired or was already used',
+          400
+        );
+      }
       throw new Error('Organization not found');
     }
 
     const org = await this._organizationService.getOrgById(organization);
+    if (isSupdanceSaasEnabled() && (!org || org.deletedAt)) {
+      throw new HttpException('Organization not found', 400);
+    }
 
     if (Array.isArray(body.pages)) {
       return this._integrationService.saveProviderPages(

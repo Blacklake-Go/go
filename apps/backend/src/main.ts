@@ -18,9 +18,11 @@ import { SubscriptionExceptionFilter } from '@gitroom/backend/services/auth/perm
 import { PostValidationExceptionFilter } from '@gitroom/backend/api/routes/posts.validation.exception';
 import { HttpExceptionFilter } from '@gitroom/nestjs-libraries/services/exception.filter';
 import { ConfigurationChecker } from '@gitroom/helpers/configuration/configuration.checker';
+import { assertSupdanceSaasConfiguration } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { startMcp } from '@gitroom/nestjs-libraries/chat/start.mcp';
 
 async function start() {
+  assertSupdanceSaasConfiguration();
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
     cors: {

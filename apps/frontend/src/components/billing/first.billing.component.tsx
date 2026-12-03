@@ -10,6 +10,8 @@ import { LanguageComponent } from '@gitroom/frontend/components/layout/language.
 import { AttachToFeedbackIcon } from '@gitroom/frontend/components/new-layout/sentry.feedback.component';
 import NotificationComponent from '@gitroom/frontend/components/notifications/notification.component';
 import dynamic from 'next/dynamic';
+import { useSearchParams } from 'next/navigation';
+import { parseSupdancePlanSelection } from '@gitroom/helpers/supdance/plan-selection';
 import { LogoTextComponent } from '@gitroom/frontend/components/ui/logo-text.component';
 import { pricing } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { capitalize } from 'lodash';
@@ -48,14 +50,38 @@ const EmbeddedBilling = dynamic(
   }
 );
 
+export function getSupdanceBillingPortalUrl(
+  value: unknown
+): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol === 'https:' &&
+      url.hostname === 'billing.stripe.com' &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      /^\/p\/session\/[^/]+/.test(url.pathname)
+    ) {
+      return url.href;
+    }
+  } catch {}
+  return undefined;
+}
+
 export const FirstBillingComponent = () => {
-  const { stripeClient } = useVariables();
+  const { stripeClient, supdanceSaas } = useVariables();
+  const searchParams = useSearchParams();
+  const requested = supdanceSaas
+    ? parseSupdancePlanSelection(searchParams)
+    : {};
   const user = useUser();
   const dub = useDubClickId();
   const [stripe, setStripe] = useState<null | Promise<Stripe>>(null);
   const [stripeFailed, setStripeFailed] = useState(false);
-  const [tier, setTier] = useState('STANDARD');
-  const [period, setPeriod] = useState('MONTHLY');
+  const [tier, setTier] = useState<string>(requested.plan || 'STANDARD');
+  const [period, setPeriod] = useState<string>(requested.period || 'MONTHLY');
   const fetch = useFetch();
   const { mutate } = useSWRConfig();
   const modals = useModals();
@@ -67,29 +93,42 @@ export const FirstBillingComponent = () => {
   const twclid = useXClickId();
 
   useEffect(() => {
+    if (supdanceSaas && !stripeClient) {
+      setStripeFailed(true);
+      return;
+    }
     const stripePromise = loadStripe(stripeClient);
     stripePromise.catch(() => setStripeFailed(true));
     setStripe(stripePromise);
   }, []);
 
   const loadCheckout = useCallback(async () => {
-    return (
-      await fetch('/billing/embedded', {
-        method: 'POST',
-        body: JSON.stringify({
-          billing: tier,
-          period: period,
-          ...(datafast_visitor_id && datafast_session_id
-            ? { datafast_visitor_id, datafast_session_id }
-            : {}),
-          ...(dub ? { dub } : {}),
-          ...(fbc ? { fbc } : {}),
-          ...(fbp ? { fbp } : {}),
-          ...(twclid ? { twclid } : {}),
-        }),
-      })
-    ).json();
-  }, [tier, period]);
+    const response = await fetch('/billing/embedded', {
+      method: 'POST',
+      body: JSON.stringify({
+        billing: tier,
+        period: period,
+        ...(datafast_visitor_id && datafast_session_id
+          ? { datafast_visitor_id, datafast_session_id }
+          : {}),
+        ...(dub ? { dub } : {}),
+        ...(fbc ? { fbc } : {}),
+        ...(fbp ? { fbp } : {}),
+        ...(twclid ? { twclid } : {}),
+      }),
+    });
+    const result = await response.json();
+    if (
+      supdanceSaas &&
+      (!response.ok ||
+        (!result?.blocked &&
+          (typeof result?.client_secret !== 'string' ||
+            !result.client_secret.trim())))
+    ) {
+      throw new Error('Checkout is not available');
+    }
+    return result;
+  }, [tier, period, supdanceSaas]);
 
   const showYouTube = () => {
     modals.openModal({
@@ -106,17 +145,22 @@ export const FirstBillingComponent = () => {
     });
   };
 
-  const { data, isLoading } = useSWR(
-    `/billing-${tier}-${period}`,
-    loadCheckout,
-    {
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
-      revalidateIfStale: false,
-      refreshWhenOffline: false,
-      refreshWhenHidden: false,
-    }
-  );
+  const {
+    data,
+    isLoading,
+    error: checkoutError,
+    mutate: retryCheckout,
+  } = useSWR(`/billing-${tier}-${period}`, loadCheckout, {
+    revalidateOnFocus: false,
+    revalidateOnReconnect: false,
+    revalidateIfStale: false,
+    refreshWhenOffline: false,
+    refreshWhenHidden: false,
+    ...(supdanceSaas ? { shouldRetryOnError: false } : {}),
+  });
+  const billingPortalUrl = supdanceSaas
+    ? getSupdanceBillingPortalUrl(data?.portal)
+    : undefined;
 
   useEffect(() => {
     if (data?.blocked) {
@@ -130,6 +174,30 @@ export const FirstBillingComponent = () => {
   );
 
   const JoinOver = () => {
+    if (supdanceSaas) {
+      return (
+        <>
+          <div className="text-[46px] font-[600] leading-[130%] tablet:text-[36px] mobile:!text-[30px] text-balance">
+            从创作到发布，
+            <br />
+            <span className="text-[#b49aff]">选择适合你的方案。</span>
+          </div>
+          <p className="mt-[24px] text-[16px] leading-7 text-textItemBlur">
+            SupDance GO
+            统一维护已开放平台的应用配置。你只需授权自己的社交账号，即可管理内容和定时排程。
+          </p>
+          <p className="mt-[16px] text-[14px] leading-6 text-textItemBlur">
+            请核对所选套餐、计费周期和订单总额。年付一次收取全年费用；提交付款确认前不会完成订阅。
+          </p>
+          {!!user?.allowTrial && (
+            <p className="mt-[16px] text-[14px] leading-6 text-textItemBlur">
+              当前账号可申请 7
+              天试用，以结算页为准。试用结束后自动续费；可在到期前取消续订。
+            </p>
+          )}
+        </>
+      );
+    }
     return (
       <>
         <div className="text-[46px] font-[600] leading-[110%] tablet:text-[36px] mobile:!text-[30px] whitespace-pre-line text-balance">
@@ -218,17 +286,58 @@ export const FirstBillingComponent = () => {
           </div>
           {data?.blocked ? (
             <div className="mt-[24px] p-[24px] rounded-[20px] border-[1.5px] border-newColColor text-[16px] font-[500]">
-              {t(
-                'billing_other_account_subscribed',
-                'Another account with this email already has an active subscription. Please log off and sign in to that account to manage your subscription.'
+              {supdanceSaas ? (
+                <>
+                  <p>检测到已有订阅，请前往账单管理查看付款状态或取消续订。</p>
+                  {billingPortalUrl ? (
+                    <a
+                      className="mt-4 inline-block underline"
+                      href={billingPortalUrl}
+                    >
+                      前往账单管理
+                    </a>
+                  ) : (
+                    <a className="mt-4 inline-block underline" href="/pricing">
+                      暂时无法打开账单管理，请联系运营方
+                    </a>
+                  )}
+                </>
+              ) : (
+                t(
+                  'billing_other_account_subscribed',
+                  'Another account with this email already has an active subscription. Please log off and sign in to that account to manage your subscription.'
+                )
               )}
+            </div>
+          ) : supdanceSaas && checkoutError ? (
+            <div
+              role="alert"
+              className="mt-[24px] p-[24px] rounded-[20px] border-[1.5px] border-newColColor text-[16px] font-[500]"
+            >
+              <p>
+                暂时无法创建订单，请稍后重试或通过订阅页联系运营方。当前页面未完成付款确认。
+              </p>
+              <div className="mt-4 flex gap-5 text-[14px]">
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => retryCheckout()}
+                >
+                  重试加载
+                </button>
+                <a className="underline" href="/pricing">
+                  查看订阅方案
+                </a>
+              </div>
             </div>
           ) : stripeFailed ? (
             <div className="mt-[24px] p-[24px] rounded-[20px] border-[1.5px] border-newColColor text-[16px] font-[500]">
-              {t(
-                'billing_stripe_load_failed',
-                'The payment form could not be loaded. Please disable ad blockers or privacy extensions for this page and reload.'
-              )}
+              {supdanceSaas
+                ? '支付表单暂时无法加载，请稍后重试或通过订阅页联系运营方。请勿在此处重复提交付款。'
+                : t(
+                    'billing_stripe_load_failed',
+                    'The payment form could not be loaded. Please disable ad blockers or privacy extensions for this page and reload.'
+                  )}
             </div>
           ) : !isLoading && data && stripe ? (
             <EmbeddedBilling
@@ -337,11 +446,76 @@ type FeatureItem = {
 
 export const useBillingFeatures = (tier: string) => {
   const t = useT();
-  const { automations } = useVariables();
+  const { automations, supdanceSaas, supdanceCapabilities } = useVariables();
   const features = useMemo(() => {
     const currentPricing = pricing[tier];
     const channelsOr = currentPricing.channel;
     const list: FeatureItem[] = [];
+
+    if (supdanceSaas) {
+      list.push(
+        {
+          key: 'supdance_billing_channels',
+          defaultValue: '个社交账号',
+          prefix: channelsOr,
+        },
+        {
+          key: 'supdance_billing_scheduling',
+          defaultValue: '跨平台内容排程，受平台权限及配额限制',
+        },
+        { key: 'supdance_billing_history', defaultValue: '内容日历与发布历史' }
+      );
+      if (currentPricing.team_members) {
+        list.push({
+          key: 'supdance_billing_team',
+          defaultValue: '团队成员协作',
+        });
+      }
+      if (currentPricing.public_api) {
+        list.push({
+          key: 'supdance_billing_api',
+          defaultValue: '公开 API 与工作流接入',
+        });
+      }
+      if (supdanceCapabilities?.ai && currentPricing.ai) {
+        list.push({ key: 'supdance_billing_ai', defaultValue: 'AI 文案助手' });
+      }
+      if (supdanceCapabilities?.editor) {
+        list.push({
+          key: 'supdance_billing_editor',
+          defaultValue: '图片编辑器',
+        });
+      }
+      if (supdanceCapabilities?.images && currentPricing.image_generator) {
+        list.push({
+          key: 'supdance_billing_images',
+          defaultValue: '张 AI 图片 / 月',
+          prefix: currentPricing.image_generation_count,
+        });
+      }
+      if (supdanceCapabilities?.videos && currentPricing.generate_videos) {
+        list.push({
+          key: 'supdance_billing_videos',
+          defaultValue: '个 AI 视频 / 月',
+          prefix: currentPricing.generate_videos,
+        });
+      }
+      if (supdanceCapabilities?.clipping && currentPricing.clipping_minutes) {
+        list.push({
+          key: 'supdance_billing_clipping',
+          defaultValue: '分钟 AI 视频剪辑 / 月',
+          prefix: currentPricing.clipping_minutes,
+        });
+      }
+      if (automations && currentPricing.automation_runs) {
+        list.push({
+          key: 'supdance_billing_automations',
+          defaultValue: '次评论自动化执行 / 月',
+          prefix: currentPricing.automation_runs.toLocaleString(),
+        });
+      }
+      return list;
+    }
 
     list.push({
       key: channelsOr === 1 ? 'billing_channel' : 'billing_channels',
@@ -408,7 +582,7 @@ export const useBillingFeatures = (tier: string) => {
       });
     }
     return list;
-  }, [tier, automations]);
+  }, [tier, automations, supdanceSaas, supdanceCapabilities]);
 
   const renderFeature = (feature: FeatureItem) => {
     const translatedText = t(feature.key, feature.defaultValue);

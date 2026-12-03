@@ -24,22 +24,34 @@ import {
 } from '@gitroom/react/translation/i18n.config';
 import { HtmlComponent } from '@gitroom/frontend/components/layout/html.component';
 import Script from 'next/script';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { getSupdanceCapabilities } from '@gitroom/helpers/configuration/supdance-capabilities';
 import { ChangeDirClient } from '@gitroom/frontend/components/new-layout/change.dir.client';
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
+  const supdanceSaas = isSupdanceSaasEnabled();
   const cookieStore = await cookies();
   const language = cookieStore.get(cookieName)?.value || fallbackLng;
-  const Plausible = !!process.env.STRIPE_PUBLISHABLE_KEY
-    ? PlausibleProvider
-    : Fragment;
+  const Plausible =
+    !supdanceSaas && !!process.env.STRIPE_PUBLISHABLE_KEY
+      ? PlausibleProvider
+      : Fragment;
   return (
     <html>
       <head>
-        <link rel="icon" href="/favicon.ico" sizes="any" />
+        <link
+          rel="icon"
+          href={supdanceSaas ? '/supdance-go.svg' : '/favicon.ico'}
+          sizes="any"
+        />
         {!!process.env.DATAFAST_WEBSITE_ID && (
           <Script
             data-website-id={process.env.DATAFAST_WEBSITE_ID}
-            data-domain="postiz.com"
+            data-domain={
+              supdanceSaas
+                ? new URL(process.env.FRONTEND_URL!).hostname
+                : 'postiz.com'
+            }
             src="https://datafa.st/js/script.js"
             strategy="afterInteractive"
           />
@@ -50,6 +62,18 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
         className={clsx(jakartaSans.className, 'dark text-primary !bg-primary')}
       >
         <VariableContextComponent
+          supdanceSaas={supdanceSaas}
+          supdanceCapabilities={getSupdanceCapabilities()}
+          termsUrl={supdanceSaas ? process.env.SUPDANCE_TERMS_URL : undefined}
+          privacyUrl={
+            supdanceSaas ? process.env.SUPDANCE_PRIVACY_URL : undefined
+          }
+          sourceUrl={supdanceSaas ? process.env.SUPDANCE_SOURCE_URL : undefined}
+          googleLoginEnabled={
+            !supdanceSaas ||
+            (!!process.env.YOUTUBE_CLIENT_ID &&
+              !!process.env.YOUTUBE_CLIENT_SECRET)
+          }
           storageProvider={
             process.env.STORAGE_PROVIDER! as 'local' | 'cloudflare'
           }
@@ -69,7 +93,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           cloudflareUrl={process.env.CLOUDFLARE_BUCKET_URL || ''}
           mainUrl={process.env.MAIN_URL || ''}
           mcpUrl={process.env.MCP_URL}
-          dub={!!process.env.STRIPE_PUBLISHABLE_KEY}
+          dub={!supdanceSaas && !!process.env.STRIPE_PUBLISHABLE_KEY}
           facebookPixel={process.env.NEXT_PUBLIC_FACEBOOK_PIXEL!}
           xPixel={process.env.NEXT_PUBLIC_X_PIXEL || ''}
           xPixelEvents={process.env.NEXT_PUBLIC_X_PIXEL_EVENTS || ''}

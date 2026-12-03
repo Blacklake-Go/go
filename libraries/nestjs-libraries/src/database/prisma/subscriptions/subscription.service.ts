@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { pricing } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { SubscriptionRepository } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -297,7 +298,8 @@ export class SubscriptionService {
     period: 'MONTHLY' | 'YEARLY',
     cancelAt: number | null,
     code?: string,
-    org?: string
+    org?: string,
+    startedAt?: Date
   ) {
     if (!code) {
       if (!(await this.isManagedBy(customerId, provider))) {
@@ -313,6 +315,9 @@ export class SubscriptionService {
           return {};
         }
       } catch (e) {
+        // Hosted billing must let the webhook retry after an entitlement write
+        // fails; acknowledging an empty result would permanently lose the event.
+        if (isSupdanceSaasEnabled()) throw e;
         console.error('Error modifying subscription:', e);
         return {};
       }
@@ -327,7 +332,8 @@ export class SubscriptionService {
       period,
       cancelAt,
       code,
-      org ? { id: org } : undefined
+      org ? { id: org } : undefined,
+      startedAt
     );
   }
 

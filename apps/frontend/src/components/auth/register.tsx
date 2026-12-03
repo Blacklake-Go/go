@@ -99,6 +99,10 @@ export function RegisterAfter({
     neynarClientId,
     appleClientId,
     billingEnabled,
+    supdanceSaas,
+    googleLoginEnabled,
+    termsUrl,
+    privacyUrl,
   } = useVariables();
   const [loading, setLoading] = useState(false);
   const router = useRouter();
@@ -121,6 +125,7 @@ export function RegisterAfter({
   });
   const fetchData = useFetch();
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
+    if (supdanceSaas && (!termsUrl || !privacyUrl)) return;
     setLoading(true);
     await fetchData('/auth/register', {
       method: 'POST',
@@ -177,7 +182,7 @@ export function RegisterAfter({
                   {genericOauth && isGeneral ? (
                     <OauthProvider />
                   ) : (
-                    <GoogleProvider />
+                    (!supdanceSaas || googleLoginEnabled) && <GoogleProvider />
                   )}
                   {!!appleClientId && <AppleProvider />}
                   {!!neynarClientId && <FarcasterProvider />}
@@ -224,36 +229,45 @@ export function RegisterAfter({
                   placeholder={t('label_company', 'Company')}
                 />
               </div>
-              <div className={clsx('text-[12px]')}>
-                {t(
-                  'by_registering_you_agree_to_our',
-                  'By registering you agree to our'
-                )}
-                &nbsp;
-                <a
-                  href={`https://postiz.com/terms`}
-                  className="underline hover:font-bold"
-                  rel="nofollow"
-                >
-                  {t('terms_of_service', 'Terms of Service')}
-                </a>
-                &nbsp;
-                {t('and', 'and')}&nbsp;
-                <a
-                  href={`https://postiz.com/privacy`}
-                  rel="nofollow"
-                  className="underline hover:font-bold"
-                >
-                  {t('privacy_policy', 'Privacy Policy')}
-                </a>
-                &nbsp;
-              </div>
+              {!supdanceSaas || (termsUrl && privacyUrl) ? (
+                <div className={clsx('text-[12px]')}>
+                  {t(
+                    'by_registering_you_agree_to_our',
+                    'By registering you agree to our'
+                  )}
+                  &nbsp;
+                  <a
+                    href={supdanceSaas ? termsUrl : 'https://postiz.com/terms'}
+                    className="underline hover:font-bold"
+                    rel="nofollow"
+                  >
+                    {t('terms_of_service', 'Terms of Service')}
+                  </a>
+                  &nbsp;
+                  {t('and', 'and')}&nbsp;
+                  <a
+                    href={
+                      supdanceSaas ? privacyUrl : 'https://postiz.com/privacy'
+                    }
+                    rel="nofollow"
+                    className="underline hover:font-bold"
+                  >
+                    {t('privacy_policy', 'Privacy Policy')}
+                  </a>
+                  &nbsp;
+                </div>
+              ) : (
+                <p role="status" className="text-[13px] text-[#b8b1c2]">
+                  当前暂未开放注册，请联系运营方。
+                </p>
+              )}
               <div className="text-center mt-6">
                 <div className="w-full flex">
                   <Button
                     type="submit"
                     className="flex-1 rounded-[10px] !h-[52px]"
                     loading={loading}
+                    disabled={supdanceSaas && (!termsUrl || !privacyUrl)}
                   >
                     {t('create_account', 'Create Account')}
                   </Button>

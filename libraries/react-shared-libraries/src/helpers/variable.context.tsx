@@ -1,7 +1,14 @@
 'use client';
 
 import { createContext, FC, ReactNode, useContext, useEffect } from 'react';
+import type { SupdanceCapabilities } from '@gitroom/helpers/configuration/supdance-capabilities';
 interface VariableContextInterface {
+  supdanceSaas?: boolean;
+  supdanceCapabilities?: SupdanceCapabilities;
+  termsUrl?: string;
+  privacyUrl?: string;
+  sourceUrl?: string;
+  googleLoginEnabled?: boolean;
   stripeClient: string;
   billingEnabled: boolean;
   isChatBase: boolean;
@@ -39,6 +46,8 @@ interface VariableContextInterface {
   recaptchaSiteKey?: string;
 }
 const VariableContext = createContext({
+  supdanceSaas: false,
+  googleLoginEnabled: true,
   stripeClient: '',
   billingEnabled: false,
   isGeneral: true,

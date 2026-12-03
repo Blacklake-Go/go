@@ -1,6 +1,13 @@
+'use client';
 import React from 'react';
+import { useVariables } from '@gitroom/react/helpers/variable.context';
+import { SupdanceBrand } from '@gitroom/frontend/components/supdance/brand';
 
 export const LogoTextComponent = () => {
+  const { supdanceSaas } = useVariables();
+  if (supdanceSaas) {
+    return <SupdanceBrand />;
+  }
   return (
     <svg
       width="101"

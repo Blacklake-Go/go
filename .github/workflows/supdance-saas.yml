@@ -1,0 +1,117 @@
+name: SupDance SaaS checks
+
+on:
+  pull_request:
+    paths:
+      - 'apps/frontend/**'
+      - 'apps/backend/src/main.ts'
+      - 'apps/backend/src/api/routes/**'
+      - 'apps/backend/src/public-api/routes/**'
+      - 'apps/orchestrator/src/main.ts'
+      - 'libraries/helpers/src/configuration/supdance*'
+      - 'libraries/helpers/src/supdance/**'
+      - 'libraries/nestjs-libraries/src/integrations/**'
+      - 'libraries/nestjs-libraries/src/services/stripe.service.ts'
+      - 'libraries/nestjs-libraries/src/services/payment/supdance*'
+      - 'libraries/nestjs-libraries/src/database/prisma/integrations/**'
+      - 'libraries/nestjs-libraries/src/database/prisma/subscriptions/**'
+      - 'libraries/react-shared-libraries/src/helpers/variable.context.tsx'
+      - 'tests/supdance/**'
+      - '.github/workflows/supdance-saas.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Optional upstream commit/tag to rehearse merging locally (never pushes)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supdance-saas-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: SaaS contracts and upstream compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6399:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    env:
+      SUPDANCE_TEST_REDIS_URL: redis://127.0.0.1:6399
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.4'
+      - name: Optional upstream merge rehearsal
+        if: github.event_name == 'workflow_dispatch' && inputs.upstream_ref != ''
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          if [[ ! "$UPSTREAM_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+            echo 'Invalid upstream ref'
+            exit 1
+          fi
+          git fetch --no-tags https://github.com/gitroomhq/postiz-app.git "$UPSTREAM_REF"
+          git -c user.name='SupDance CI' -c user.email='ci@users.noreply.github.com' merge --no-commit --no-ff FETCH_HEAD
+      - name: Check billing, provider policy and plan selection
+        run: node --experimental-strip-types --test tests/supdance/*.test.mjs
+      - name: Reject whitespace errors and conflict markers
+        run: |
+          git diff --check
+          if git grep -nI -e '^<<<<<<< ' -e '^=======$' -e '^>>>>>>> ' -- apps libraries tests/supdance; then
+            exit 1
+          fi
+
+  application:
+    name: Compile frontend and backend services
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.4'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.6.1'
+          run_install: false
+      - name: Install pinned dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Generate Prisma client without connecting to a database
+        run: pnpm exec prisma generate --schema libraries/nestjs-libraries/src/database/prisma/schema.prisma
+      - name: Build API service
+        working-directory: apps/backend
+        env:
+          NODE_OPTIONS: '--max-old-space-size=4096'
+        run: pnpm exec nest build
+      - name: Build publishing orchestrator
+        working-directory: apps/orchestrator
+        env:
+          NODE_OPTIONS: '--max-old-space-size=4096'
+        run: pnpm exec nest build
+      - name: Build frontend (no credentials or deployment)
+        working-directory: apps/frontend
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+          NODE_OPTIONS: '--max-old-space-size=6144'
+        # Use the same package lifecycle and default bundler as the production build.
+        run: pnpm run build

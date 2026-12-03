@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 
 import { Injectable } from '@nestjs/common';
+import { isSupdanceManagedProvider } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { XProvider } from '@gitroom/nestjs-libraries/integrations/social/x.provider';
 import { SocialProvider } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { LinkedinProvider } from '@gitroom/nestjs-libraries/integrations/social/linkedin.provider';
@@ -87,10 +88,13 @@ export class IntegrationManager {
   // provider through the new provider's OAuth and migrates the channel in
   // place, keeping its id, scheduled posts and settings.
   isHiddenProvider(identifier: string) {
-    return (process.env.HIDDEN_PROVIDERS || '')
-      .split(',')
-      .map((p) => p.trim())
-      .includes(identifier);
+    return (
+      !isSupdanceManagedProvider(identifier) ||
+      (process.env.HIDDEN_PROVIDERS || '')
+        .split(',')
+        .map((p) => p.trim())
+        .includes(identifier)
+    );
   }
 
   // Note: a target provider that implements `reConnect` is not supported - the
@@ -262,7 +266,9 @@ export class IntegrationManager {
   }
 
   getAllowedSocialsIntegrations() {
-    return socialIntegrationList.map((p) => p.identifier);
+    return socialIntegrationList
+      .filter((p) => isSupdanceManagedProvider(p.identifier))
+      .map((p) => p.identifier);
   }
 
   // Providers that connect with a plain redirect to the platform - nothing to

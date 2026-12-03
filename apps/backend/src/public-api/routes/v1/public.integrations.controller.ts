@@ -61,6 +61,8 @@ import { GetOrgActivityDto } from '@gitroom/nestjs-libraries/dtos/analytics/get.
 import { ResetCreditsDto } from '@gitroom/nestjs-libraries/dtos/billing/reset.credits.dto';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import dayjs from 'dayjs';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { bindSupdanceOAuthProvider } from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
 
 @ApiTags('Public API')
 @Controller('/public/v1')
@@ -401,6 +403,13 @@ export class PublicIntegrationsController {
 
       await ioRedis.set(`organization:${state}`, org.id, 'EX', 3600);
       await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
+      if (isSupdanceSaasEnabled()) {
+        await bindSupdanceOAuthProvider(
+          ioRedis,
+          state,
+          integrationProvider.identifier
+        );
+      }
 
       return { url };
     } catch (err) {

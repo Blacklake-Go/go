@@ -15,6 +15,7 @@ import { Button } from '@gitroom/react/form/button';
 import { newDayjs } from '@gitroom/frontend/components/layout/set.timezone';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
+import { useVariables } from '@gitroom/react/helpers/variable.context';
 
 export const EmbeddedBilling: FC<{
   stripe: Promise<Stripe>;
@@ -193,6 +194,7 @@ const StripeInputs: FC<{
 const PriceBreakdown: FC = () => {
   const checkoutState = useCheckout();
   const t = useT();
+  const { supdanceSaas, termsUrl, privacyUrl } = useVariables();
 
   if (checkoutState.type !== 'success') {
     return null;
@@ -292,11 +294,37 @@ const PriceBreakdown: FC = () => {
 
         <div className="text-[12px]">
           <strong>
-            {t(
-              'billing_cancel_notice',
-              'Cancel anytime from settings without talking to a person and never be charged.'
-            )}
+            {supdanceSaas
+              ? '订阅将按所选周期自动续费。取消续订可停止未来续费，不等于退还已收费用；金额和日期以上方订单为准。'
+              : t(
+                  'billing_cancel_notice',
+                  'Cancel anytime from settings without talking to a person and never be charged.'
+                )}
           </strong>
+          {supdanceSaas && (
+            <div className="mt-3 flex flex-wrap gap-4">
+              {termsUrl && (
+                <a
+                  className="underline"
+                  href={termsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  服务条款
+                </a>
+              )}
+              {privacyUrl && (
+                <a
+                  className="underline"
+                  href={privacyUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  隐私政策
+                </a>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -602,6 +630,7 @@ export const CouponInput: FC<{ autoApplyCoupon?: string }> = ({
 const SubmitBar: FC<{ loading: boolean }> = ({ loading }) => {
   const checkout = useCheckout();
   const t = useT();
+  const { supdanceSaas } = useVariables();
   if (checkout.type === 'loading' || checkout.type === 'error') {
     return null;
   }
@@ -609,7 +638,17 @@ const SubmitBar: FC<{ loading: boolean }> = ({ loading }) => {
   return (
     <div className="animate-fadeIn h-[92px] mobile:h-auto fixed bottom-0 w-full px-[12px] pb-[12px] left-0 bg-newBgColor z-[100]">
       <div className="w-full h-full border-t border-newColColor bg-newBgColorInner px-[80px] tablet:px-[33px] mobile:!px-[16px] flex mobile:flex-col gap-[32px] mobile:gap-[16px] justify-end items-center font-[400] text-[14px] text-[#A3A3A3] mobile:py-[16px]">
-        {checkout.checkout.recurring?.trial?.trialEnd ? (
+        {supdanceSaas && checkout.checkout.recurring?.trial?.trialEnd ? (
+          <div className="text-[13px] leading-6">
+            试用至{' '}
+            {newDayjs(checkout.checkout.recurring.trial.trialEnd * 1000).format(
+              'YYYY-MM-DD'
+            )}
+            ，之后按订单自动续费。
+            <br />
+            如不继续使用，请在到期前取消续订。
+          </div>
+        ) : checkout.checkout.recurring?.trial?.trialEnd ? (
           <div>
             {t('billing_your_7_day_trial_is', 'Your 7-day trial is')}{' '}
             <span className="text-textColor font-[600]">
@@ -637,7 +676,11 @@ const SubmitBar: FC<{ loading: boolean }> = ({ loading }) => {
             type="submit"
             loading={loading}
           >
-            {checkout.checkout.recurring?.trial?.trialEnd
+            {supdanceSaas
+              ? checkout.checkout.recurring?.trial?.trialEnd
+                ? '确认试用并开通订阅'
+                : '确认订单并付款'
+              : checkout.checkout.recurring?.trial?.trialEnd
               ? t(
                   'billing_pay_0_start_trial',
                   'Pay $0 Today - Start your free trial!'

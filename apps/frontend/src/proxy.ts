@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getCookieUrlFromDomain } from '@gitroom/helpers/subdomain/subdomain.management';
 import { internalFetch } from '@gitroom/helpers/utils/internal.fetch';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import {
+  parseSupdancePlanSelection,
+  supdanceBillingPath,
+} from '@gitroom/helpers/supdance/plan-selection';
 import acceptLanguage from 'accept-language';
 import {
   cookieName,
@@ -37,6 +42,37 @@ export async function proxy(request: NextRequest) {
 
   if (lng) {
     topResponse.headers.set(cookieName, lng);
+  }
+
+  // Only these exact marketing paths are public; their subpaths stay protected.
+  if (nextUrl.pathname === '/home' || nextUrl.pathname === '/pricing') {
+    return topResponse;
+  }
+  if (isSupdanceSaasEnabled() && !authCookie) {
+    if (nextUrl.pathname === '/') {
+      const homeUrl = nextUrl.clone();
+      homeUrl.pathname = '/home';
+      const response = NextResponse.rewrite(homeUrl, {
+        request: { headers: requestHeaders },
+      });
+      if (lng) {
+        response.headers.set(cookieName, lng);
+      }
+      return response;
+    }
+    if (nextUrl.pathname === '/billing') {
+      const selection = parseSupdancePlanSelection(nextUrl.searchParams);
+      const path = selection.plan
+        ? supdanceBillingPath(selection.plan, selection.period || 'MONTHLY')
+        : '/billing';
+      const login = new URL('/auth', nextUrl.href);
+      // Use the deployment's public origin. NextURL normalizes loopback hosts,
+      // and a reverse proxy can expose an internal origin to this process.
+      const publicOrigin = new URL(process.env.FRONTEND_URL || nextUrl.origin)
+        .origin;
+      login.searchParams.set('returnUrl', new URL(path, publicOrigin).href);
+      return NextResponse.redirect(login);
+    }
   }
 
   if (nextUrl.pathname.startsWith('/modal/') && !authCookie) {

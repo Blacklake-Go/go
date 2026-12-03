@@ -32,6 +32,8 @@ export function Login() {
     appleClientId,
     billingEnabled,
     genericOauth,
+    supdanceSaas,
+    googleLoginEnabled,
   } = useVariables();
   const resolver = useMemo(() => {
     return classValidatorResolver(LoginUserDto);
@@ -85,7 +87,7 @@ export function Login() {
               <GithubProvider />
             ) : (
               <div className="gap-[8px] flex">
-                <GoogleProvider />
+                {(!supdanceSaas || googleLoginEnabled) && <GoogleProvider />}
                 {!!appleClientId && <AppleProvider />}
                 {!!neynarClientId && <FarcasterProvider />}
                 {billingEnabled && <WalletProvider />}
