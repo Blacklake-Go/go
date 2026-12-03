@@ -12,7 +12,10 @@ import clsx from 'clsx';
 import { capitalize } from 'lodash';
 import { pricing } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { FAQComponent } from '@gitroom/frontend/components/billing/faq.component';
-import { useBillingFeatures } from '@gitroom/frontend/components/billing/first.billing.component';
+import {
+  getSupdanceBillingPortalUrl,
+  useBillingFeatures,
+} from '@gitroom/frontend/components/billing/first.billing.component';
 import { BillingHistory } from '@gitroom/frontend/components/billing/billing.history.component';
 import useSWR, { useSWRConfig } from 'swr';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
@@ -32,6 +35,7 @@ import { useXClickId } from '@gitroom/frontend/components/layout/x.pixel.compone
 import { LogoutComponent } from '@gitroom/frontend/components/layout/logout.component';
 import useCookie from 'react-use-cookie';
 import { usePaymentAction } from '@gitroom/frontend/components/billing/use.payment.action';
+import { parseSupdancePlanSelection } from '@gitroom/helpers/supdance/plan-selection';
 
 type SubscriptionWithPlatform = Subscription & {
   platform?: 'web' | 'mobile';
@@ -424,7 +428,7 @@ export const MainBillingComponent: FC<{
   sub?: SubscriptionWithPlatform;
 }> = (props) => {
   const { sub } = props;
-  const { isGeneral } = useVariables();
+  const { isGeneral, supdanceSaas } = useVariables();
   const { mutate } = useSWRConfig();
   const fetch = useFetch();
   const toast = useToaster();
@@ -441,6 +445,7 @@ export const MainBillingComponent: FC<{
   const track = useTrack();
   const t = useT();
   const queryParams = useSearchParams();
+  const requested = supdanceSaas ? parseSupdancePlanSelection(queryParams) : {};
   const [finishTrial, setFinishTrial] = useState(
     !!queryParams.get('finishTrial')
   );
@@ -470,7 +475,7 @@ export const MainBillingComponent: FC<{
     subscription?.period || 'MONTHLY'
   );
   const [monthlyOrYearly, setMonthlyOrYearly] = useState<'on' | 'off'>(
-    period === 'MONTHLY' ? 'off' : 'on'
+    (requested.period || period) === 'MONTHLY' ? 'off' : 'on'
   );
   const [initialChannels, setInitialChannels] = useState(
     sub?.totalChannels || 1
@@ -662,8 +667,8 @@ export const MainBillingComponent: FC<{
           return;
         }
         setLoading(true);
-        const { url, portal, blocked, requiresAction, clientSecret } = await (
-          await fetch('/billing/subscribe', {
+        try {
+          const response = await fetch('/billing/subscribe', {
             method: 'POST',
             body: JSON.stringify({
               period: monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY',
@@ -674,77 +679,133 @@ export const MainBillingComponent: FC<{
               ...(fbp ? { fbp } : {}),
               ...(twclid ? { twclid } : {}),
             }),
-          })
-        ).json();
-        if (blocked) {
-          setLoading(false);
-          await deleteDialog(
-            t(
-              'billing_other_account_subscribed',
-              'Another account with this email already has an active subscription. Please log off and sign in to that account to manage your subscription.'
-            ),
-            t('ok', 'OK'),
-            t('already_subscribed', 'Already subscribed')
-          );
-          return;
-        }
-        if (url) {
-          await track(TrackEnum.InitiateCheckout, {
-            value:
-              pricing[billing][
-                monthlyOrYearly === 'on' ? 'year_price' : 'month_price'
-              ],
-            currency: 'USD',
           });
-          window.location.href = url;
-          return;
-        }
-        if (portal) {
-          if (
-            await deleteDialog(
-              'We could not charge your credit card, please update your payment method',
-              'Update',
-              'Payment Method Required'
-            )
-          ) {
-            window.open(portal);
+          if (supdanceSaas && !response.ok) {
+            throw new Error('Subscription request failed');
           }
-        } else {
-          if (requiresAction) {
-            const { error } = await paymentAction(clientSecret);
-            if (error) {
-              toast.show(error, 'warning');
-              setLoading(false);
+          const { id, url, portal, blocked, requiresAction, clientSecret } =
+            await response.json();
+          if (
+            supdanceSaas &&
+            !blocked &&
+            !url &&
+            !portal &&
+            (typeof id !== 'string' || !id.trim())
+          ) {
+            throw new Error('Subscription result is not available');
+          }
+          if (blocked) {
+            setLoading(false);
+            await deleteDialog(
+              t(
+                'billing_other_account_subscribed',
+                'Another account with this email already has an active subscription. Please log off and sign in to that account to manage your subscription.'
+              ),
+              t('ok', 'OK'),
+              t('already_subscribed', 'Already subscribed')
+            );
+            return;
+          }
+          if (url) {
+            await track(TrackEnum.InitiateCheckout, {
+              value:
+                pricing[billing][
+                  monthlyOrYearly === 'on' ? 'year_price' : 'month_price'
+                ],
+              currency: 'USD',
+            });
+            window.location.href = url;
+            return;
+          }
+          if (portal) {
+            const billingPortalUrl = supdanceSaas
+              ? getSupdanceBillingPortalUrl(portal)
+              : portal;
+            if (!billingPortalUrl) {
+              throw new Error('Billing management is not available');
+            }
+            if (
+              await deleteDialog(
+                supdanceSaas
+                  ? '检测到已有订阅，请前往账单管理查看付款状态或取消续订。'
+                  : 'We could not charge your credit card, please update your payment method',
+                supdanceSaas ? '前往账单管理' : 'Update',
+                supdanceSaas ? '已有订阅' : 'Payment Method Required'
+              )
+            ) {
+              if (supdanceSaas) {
+                window.location.href = billingPortalUrl;
+              } else {
+                window.open(billingPortalUrl);
+              }
+            }
+          } else {
+            if (requiresAction) {
+              if (supdanceSaas && typeof clientSecret !== 'string') {
+                throw new Error('Payment confirmation is not available');
+              }
+              const { error } = await paymentAction(clientSecret);
+              if (error) {
+                toast.show(error, 'warning');
+                setLoading(false);
+                return;
+              }
+            }
+            if (supdanceSaas) {
+              toast.show('订阅请求已提交，正在等待账单确认。');
+              // Only the subscription returned by the server may update the
+              // selected plan and paid access; a successful request is not a grant.
+              await showConfirmedPlan(
+                billing,
+                monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY'
+              );
+              await Promise.all([
+                mutate('/user/self'),
+                mutate('/billing/invoices'),
+                mutate('/billing/renewal'),
+              ]);
               return;
             }
+            setPeriod(monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY');
+            setSubscription((subs) => ({
+              ...subs!,
+              subscriptionTier: billing,
+              cancelAt: null,
+            }));
+            mutate(
+              '/user/self',
+              {
+                ...user,
+                tier: billing,
+              },
+              {
+                revalidate: false,
+              }
+            );
+            mutate('/billing/invoices');
+            mutate('/billing/renewal');
+            showConfirmedPlan(
+              billing,
+              monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY'
+            );
+            toast.show('Subscription updated successfully');
           }
-          setPeriod(monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY');
-          setSubscription((subs) => ({
-            ...subs!,
-            subscriptionTier: billing,
-            cancelAt: null,
-          }));
-          mutate(
-            '/user/self',
-            {
-              ...user,
-              tier: billing,
-            },
-            {
-              revalidate: false,
-            }
+          setLoading(false);
+        } catch (error) {
+          if (!supdanceSaas) {
+            throw error;
+          }
+          toast.show(
+            '暂时无法确认订阅结果。请刷新账单核对当前状态，避免重复提交。',
+            'warning'
           );
-          mutate('/billing/invoices');
-          mutate('/billing/renewal');
-          showConfirmedPlan(
-            billing,
-            monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY'
-          );
-          toast.show('Subscription updated successfully');
+        } finally {
+          if (supdanceSaas) {
+            setLoading(false);
+          }
         }
-        setLoading(false);
       },
-    [monthlyOrYearly, subscription, user, utm, paymentAction]
+    [monthlyOrYearly, subscription, user, utm, paymentAction, supdanceSaas]
   );
   if (user?.isLifetime) {
     router.replace('/');
@@ -826,6 +887,16 @@ export const MainBillingComponent: FC<{
 
   return (
     <div className="flex flex-col gap-[24px]">
+      {requested.plan && (
+        <div
+          role="status"
+          className="rounded-[12px] border border-[#8060b5] bg-[#612bd3]/10 p-4 text-sm"
+        >
+          来自订阅页的初始选择：{capitalize(requested.plan)} ·{' '}
+          {requested.period === 'YEARLY' ? '年付' : '月付'}
+          。请以下方当前计费周期和确认订单为准。
+        </div>
+      )}
       {finishTrial && (
         <FinishTrial
           close={() => {

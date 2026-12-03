@@ -7,9 +7,74 @@ import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import DeleteAccountComponent from '@gitroom/frontend/components/settings/delete-account.component';
 const useFaqList = () => {
-  const { isGeneral } = useVariables();
+  const { isGeneral, supdanceSaas, termsUrl, privacyUrl, sourceUrl } =
+    useVariables();
   const user = useUser();
   const t = useT();
+  if (supdanceSaas) {
+    return [
+      {
+        title: '这是由谁提供的服务？',
+        description:
+          'SupDance GO 基于 Postiz 开源软件构建，由 SupDance 独立运营。订阅、客户支持与平台应用由 SupDance 管理。',
+        content: (
+          <a
+            href={sourceUrl || 'https://github.com/Blacklake-Go/go'}
+            target="_blank"
+            rel="noreferrer"
+            className="underline"
+          >
+            查看对应源代码 · AGPL-3.0
+          </a>
+        ),
+      },
+      {
+        title: '需要自己申请社交平台密钥吗？',
+        description:
+          '已开放的 OAuth 渠道不需要你申请开发者应用。你仍需在对应平台授权自己的账号；每个账号、主页或频道分别占用一个渠道名额。可连接的平台以当前入口为准。',
+      },
+      {
+        title: '试用、年付和自动续费怎样计算？',
+        description: user?.allowTrial
+          ? '当前账号可申请 7 天试用，以结算页显示为准。试用通常需要付款方式，结束后自动续费。年付按全年总额一次收取；请在确认前核对本次应付、下次扣款金额与日期。'
+          : '是否可试用由账号资格和结算页决定。月付按月续订，年付按全年总额一次收取。请在确认前核对本次应付、下次扣款金额与日期。',
+      },
+      {
+        title: '发布数量和 AI 功能有哪些限制？',
+        description:
+          '排程受到各平台的发布权限、内容类型、API 配额和频率限制。AI、图片编辑与剪辑只在服务配置可用时显示对应功能和额度。订阅不代表第三方平台无限调用。',
+      },
+      {
+        title: '如何取消订阅或申请退款？',
+        description:
+          '在账单页面取消续订可停止未来周期的自动续费；取消不等于退还已收费用。试用用户需在试用到期前取消，以避免转为付费。退款与数据处理按 SupDance 的正式服务条款和隐私政策执行。',
+        content: (
+          <div className="flex flex-wrap gap-5">
+            {termsUrl && (
+              <a href={termsUrl} className="underline">
+                服务条款
+              </a>
+            )}
+            {privacyUrl && (
+              <a href={privacyUrl} className="underline">
+                隐私政策
+              </a>
+            )}
+          </div>
+        ),
+      },
+      ...(user?.tier?.current === 'FREE'
+        ? [
+            {
+              title: '如何删除账号？',
+              description:
+                '删除账号会移除关联的组织、渠道和内容，无法撤销。请先确认需要保留的资料，以及现有订阅和待发布任务。',
+              content: <DeleteAccountComponent isLink={true} />,
+            },
+          ]
+        : []),
+    ];
+  }
   return [
     ...(user?.allowTrial
       ? [

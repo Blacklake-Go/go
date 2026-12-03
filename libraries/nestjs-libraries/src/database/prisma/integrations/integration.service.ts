@@ -16,6 +16,8 @@ import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/n
 import dayjs from 'dayjs';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { bindSupdanceOAuthProvider } from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
 import { automationsEnabled } from '@gitroom/helpers/utils/automations.enabled';
 import {
   NotEnoughScopes,
@@ -849,6 +851,18 @@ export class IntegrationService {
   // The link stays valid until it expires, so they can come back and try again
   async startConnectLink(token: string) {
     const { org, integration, redirectUrl } = await this.loadConnectLink(token);
+    if (
+      isSupdanceSaasEnabled() &&
+      (!this._integrationManager
+        .getAllowedSocialsIntegrations()
+        .includes(integration) ||
+        this._integrationManager.isHiddenProvider(integration))
+    ) {
+      throw new HttpException(
+        'Integration not allowed',
+        HttpStatus.BAD_REQUEST
+      );
+    }
     const provider = this._integrationManager.getSocialIntegration(integration);
 
     try {
@@ -856,6 +870,9 @@ export class IntegrationService {
 
       await ioRedis.set(`organization:${state}`, org, 'EX', 3600);
       await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
+      if (isSupdanceSaasEnabled()) {
+        await bindSupdanceOAuthProvider(ioRedis, state, provider.identifier);
+      }
       if (redirectUrl) {
         await ioRedis.set(`redirect:${state}`, redirectUrl, 'EX', 3600);
       }

@@ -6,6 +6,8 @@ import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integ
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { bindSupdanceOAuthProvider } from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
 
 @ApiTags('Enterprise')
 @Controller('/enterprise')
@@ -110,6 +112,13 @@ export class EnterpriseController {
       await ioRedis.set(`redirect:${state}`, load.redirectUrl, 'EX', 3600);
       await ioRedis.set(`organization:${state}`, org.id, 'EX', 3600);
       await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
+      if (isSupdanceSaasEnabled()) {
+        await bindSupdanceOAuthProvider(
+          ioRedis,
+          state,
+          integrationProvider.identifier
+        );
+      }
 
       return url;
     } catch (err) {}

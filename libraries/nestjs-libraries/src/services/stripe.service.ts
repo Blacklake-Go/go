@@ -21,6 +21,18 @@ import {
 } from '@gitroom/nestjs-libraries/services/payment/payment.provider.interface';
 
 import { STRIPE_PROVIDER } from '@gitroom/nestjs-libraries/services/payment/payment.providers';
+import {
+  hasSupdanceManagedProviders,
+  isSupdanceSaasEnabled,
+} from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
+import {
+  createSaasStripeCheckout,
+  hasSaasStripeSubscriptionToManage,
+  loadSaasStripeSubscriptions,
+  reconcileSaasStripeCustomer,
+  withSaasStripeCustomerLease,
+} from '@gitroom/nestjs-libraries/services/payment/supdance-stripe-reconciliation';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_nothing', {
   apiVersion: '2026-02-25.clover',
@@ -55,6 +67,27 @@ export class StripeService extends PaymentProviderAbstract {
   }
 
   async processWebhook(event: Stripe.Event) {
+    if (
+      isSupdanceSaasEnabled() &&
+      [
+        'customer.subscription.created',
+        'customer.subscription.updated',
+        'customer.subscription.deleted',
+        'customer.subscription.paused',
+        'customer.subscription.resumed',
+        'invoice.payment_succeeded',
+        'invoice.payment_failed',
+      ].includes(event.type)
+    ) {
+      const object = event.data.object as Stripe.Subscription | Stripe.Invoice;
+      const customer =
+        typeof object.customer === 'string'
+          ? object.customer
+          : object.customer?.id;
+      if (!customer) return { ok: true };
+      return this.reconcileSupdanceCustomer(customer);
+    }
+
     // Maybe it comes from another stripe webhook
     if (
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -77,6 +110,71 @@ export class StripeService extends PaymentProviderAbstract {
       default:
         return { ok: true };
     }
+  }
+
+  private async reconcileSupdanceCustomer(customer: string) {
+    return withSaasStripeCustomerLease(
+      ioRedis,
+      customer,
+      async (assertLease) => {
+        const organization = await this._organizationService.getOrgByCustomerId(
+          customer
+        );
+        if (!organization || organization.deletedAt) return { ok: true };
+
+        const existing = await this._subscriptionService.getSubscription(
+          organization.id
+        );
+        // Stripe must not overwrite an app-store or explicitly granted lifetime plan.
+        if (
+          existing &&
+          (existing.provider !== STRIPE_PROVIDER || existing.isLifetime)
+        ) {
+          return { ok: true };
+        }
+
+        const result = await reconcileSaasStripeCustomer({
+          customerId: customer,
+          assertLease,
+          loadSubscriptions: () =>
+            this.loadSupdanceStripeSubscriptions(customer),
+          cancelDuplicate: async (id) => {
+            await stripe.subscriptions.cancel(id);
+          },
+          grant: (grant) =>
+            this._subscriptionService.createOrUpdateSubscription(
+              STRIPE_PROVIDER,
+              grant.trialing,
+              grant.identifier,
+              customer,
+              pricing[grant.billing].channel!,
+              grant.billing,
+              grant.period,
+              grant.cancelAt,
+              undefined,
+              undefined,
+              grant.startedAt
+            ),
+          revoke: () =>
+            this._subscriptionService.deleteSubscription(
+              customer,
+              STRIPE_PROVIDER
+            ),
+        });
+        return { ok: true, ...result };
+      }
+    );
+  }
+
+  private loadSupdanceStripeSubscriptions(customer: string) {
+    return loadSaasStripeSubscriptions((startingAfter) =>
+      stripe.subscriptions.list({
+        customer,
+        status: 'all',
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      })
+    );
   }
 
   async checkValidCard(
@@ -1099,6 +1197,13 @@ export class StripeService extends PaymentProviderAbstract {
     return 0;
   }
 
+  private assertSupdanceNewSubscriptionAvailable() {
+    if (!isSupdanceSaasEnabled() || hasSupdanceManagedProviders()) return;
+    throw new BadRequestException(
+      'New subscriptions are not available until a social channel is open'
+    );
+  }
+
   async embedded(
     uniqueId: string,
     organizationId: string,
@@ -1109,10 +1214,22 @@ export class StripeService extends PaymentProviderAbstract {
     const id = makeId(10);
     const priceData = pricing[body.billing];
     const org = await this._organizationService.getOrgById(organizationId);
+    if (!org!.paymentId) this.assertSupdanceNewSubscriptionAvailable();
     const customer = await this.createOrGetCustomer(org!);
-    if ((await this.getLiveSubscriptions(customer)).length) {
+    if (isSupdanceSaasEnabled()) {
+      if (
+        hasSaasStripeSubscriptionToManage(
+          customer,
+          await this.loadSupdanceStripeSubscriptions(customer)
+        )
+      ) {
+        const { url } = await this.createBillingPortalLink(customer);
+        return { blocked: true, portal: url };
+      }
+    } else if ((await this.getLiveSubscriptions(customer)).length) {
       return { blocked: true };
     }
+    this.assertSupdanceNewSubscriptionAvailable();
     const allProducts = await stripe.products.list({
       active: true,
       expand: ['data.prices'],
@@ -1178,7 +1295,24 @@ export class StripeService extends PaymentProviderAbstract {
     const id = makeId(10);
     const priceData = pricing[body.billing];
     const org = await this._organizationService.getOrgById(organizationId);
+    if (!org!.paymentId) this.assertSupdanceNewSubscriptionAvailable();
     const customer = await this.createOrGetCustomer(org!);
+    const getCurrentSubscriptions =
+      await this._subscriptionService.getSubscription(organizationId);
+
+    // A revoked local entitlement may still have an unpaid Stripe subscription.
+    // Keep its billing management accessible even when new sales are paused.
+    if (isSupdanceSaasEnabled() && !getCurrentSubscriptions) {
+      if (
+        hasSaasStripeSubscriptionToManage(
+          customer,
+          await this.loadSupdanceStripeSubscriptions(customer)
+        )
+      ) {
+        return { portal: (await this.createBillingPortalLink(customer)).url };
+      }
+      this.assertSupdanceNewSubscriptionAvailable();
+    }
     const allProducts = await stripe.products.list({
       active: true,
       expand: ['data.prices'],
@@ -1223,19 +1357,30 @@ export class StripeService extends PaymentProviderAbstract {
         },
       }));
 
-    const getCurrentSubscriptions =
-      await this._subscriptionService.getSubscription(organizationId);
-
     if (!getCurrentSubscriptions) {
-      return this.createCheckoutSession(
-        uniqueId,
-        id,
-        customer,
-        body,
-        findPrice!.id,
-        userId,
-        allowTrial
-      );
+      const createCheckout = () =>
+        this.createCheckoutSession(
+          uniqueId,
+          id,
+          customer,
+          body,
+          findPrice!.id,
+          userId,
+          allowTrial
+        );
+      if (isSupdanceSaasEnabled()) {
+        return createSaasStripeCheckout({
+          customerId: customer,
+          loadSubscriptions: () =>
+            this.loadSupdanceStripeSubscriptions(customer),
+          assertAvailable: () => this.assertSupdanceNewSubscriptionAvailable(),
+          createCheckout,
+          manageExisting: async () => ({
+            portal: (await this.createBillingPortalLink(customer)).url,
+          }),
+        });
+      }
+      return createCheckout();
     }
 
     const currentUserSubscription = {

@@ -169,7 +169,8 @@ export class SubscriptionRepository {
     period: 'MONTHLY' | 'YEARLY',
     cancelAt: number | null,
     code?: string,
-    org?: { id: string }
+    org?: { id: string },
+    startedAt?: Date
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId))!;
@@ -200,6 +201,9 @@ export class SubscriptionRepository {
         deletedAt: null,
       },
       create: {
+        // Recovering the same hosted Stripe subscription must not reset its
+        // monthly quota window after a past_due revocation deleted the row.
+        ...(startedAt ? { createdAt: startedAt } : {}),
         organizationId: findOrg.id,
         subscriptionTier: billing,
         provider,
