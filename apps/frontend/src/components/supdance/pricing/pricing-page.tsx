@@ -472,12 +472,13 @@ export function SupdancePricingPage(props: SupdancePricingProps) {
       <header className={styles.header}>
         <a
           className={styles.brand}
-          href="/pricing"
-          aria-label="SupDance GO 订阅方案"
+          href="/home"
+          aria-label="Supdance Go 首页"
         >
           <SupdanceBrand />
         </a>
         <nav className={styles.navigation} aria-label="主要导航">
+          <a href="/home">首页</a>
           <a href="#plans">订阅方案</a>
           <a href="#compare">功能对比</a>
           <a href="#faq">常见问题</a>

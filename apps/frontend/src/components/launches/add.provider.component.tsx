@@ -486,6 +486,7 @@ export const AddProviderComponent: FC<{
   social: Array<{
     identifier: string;
     name: string;
+    configured?: boolean;
     toolTip?: string;
     isExternal: boolean;
     isWeb3: boolean;
@@ -721,6 +722,7 @@ export const AddProviderComponent: FC<{
               }
 
               return (
+                item.configured !== false &&
                 !item.isExternal &&
                 !item.isWeb3 &&
                 !item.isChromeExtension &&
@@ -728,8 +730,10 @@ export const AddProviderComponent: FC<{
               );
             })
             .map((item) => (
-              <div
+              <button
                 key={item.identifier}
+                type="button"
+                disabled={item.configured === false}
                 onClick={getSocialLink(
                   props.invite,
                   item.identifier,
@@ -748,7 +752,8 @@ export const AddProviderComponent: FC<{
                   isMobile
                     ? 'flex-row h-[72px] p-[16px]'
                     : 'flex-col p-[10px] h-[100px] justify-center mobile:text-[13px] mobile:leading-[1.2]',
-                  'w-full text-[14px] rounded-[8px] bg-newTableHeader text-textColor relative items-center flex gap-[10px] cursor-pointer'
+                  'w-full text-[14px] rounded-[8px] bg-newTableHeader text-textColor relative items-center flex gap-[10px]',
+                  item.configured === false ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
                 )}
               >
                 <div>
@@ -768,6 +773,11 @@ export const AddProviderComponent: FC<{
                   )}
                 >
                   {item.name}
+                  {item.configured === false && (
+                    <span className="block text-xs">
+                      {t('channel_setup_required', 'Setup required')}
+                    </span>
+                  )}
                   {!!item.toolTip && !isMobile && (
                     <svg
                       width="15"
@@ -784,7 +794,7 @@ export const AddProviderComponent: FC<{
                     </svg>
                   )}
                 </div>
-              </div>
+              </button>
             ))}
         </div>
       </div>

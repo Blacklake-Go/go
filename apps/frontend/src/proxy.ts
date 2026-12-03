@@ -44,14 +44,18 @@ export async function proxy(request: NextRequest) {
     topResponse.headers.set(cookieName, lng);
   }
 
-  // One public route; do not weaken authentication for the rest of the app.
-  if (nextUrl.pathname === '/pricing') {
+  if (nextUrl.pathname === '/pricing' || nextUrl.pathname === '/home') {
+    return topResponse;
+  }
+  if (
+    nextUrl.pathname === '/' &&
+    !authCookie &&
+    (isSupdanceSaasEnabled() || process.env.SUPDANCE_PUBLIC_SITE === 'true') &&
+    !['org', 'provider', 'returnUrl'].some((key) => nextUrl.searchParams.has(key))
+  ) {
     return topResponse;
   }
   if (isSupdanceSaasEnabled() && !authCookie) {
-    if (nextUrl.pathname === '/') {
-      return NextResponse.redirect(new URL('/pricing', nextUrl.href));
-    }
     if (nextUrl.pathname === '/billing') {
       const selection = parseSupdancePlanSelection(nextUrl.searchParams);
       const path = selection.plan

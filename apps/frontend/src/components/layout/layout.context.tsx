@@ -57,7 +57,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
         setCookie('auth', '', -10);
         setCookie('showorg', '', -10);
         setCookie('impersonate', '', -10);
-        window.location.href = '/';
+        window.location.href = url === '/user/logout' ? '/auth/login' : '/';
         return true;
       }
       const reloadOrOnboarding =
@@ -94,7 +94,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
           setCookie('showorg', '', -10);
           setCookie('impersonate', '', -10);
         }
-        window.location.href = '/';
+        window.location.href = url === '/user/logout' ? '/auth/login' : '/';
       }
       if (response.status === 406) {
         if (

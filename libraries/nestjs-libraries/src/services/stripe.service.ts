@@ -527,7 +527,9 @@ export class StripeService extends PaymentProviderAbstract {
           ? users.users[0].user.email
           : `${users.users[0].user.email}@postiz.com`,
       name: organization.name,
-    });
+    }, isSupdanceSaasEnabled()
+      ? { idempotencyKey: `supdance-customer-${organization.id}` }
+      : undefined);
     await this._subscriptionService.updateCustomerId(
       organization.id,
       customer.id
@@ -1204,12 +1206,52 @@ export class StripeService extends PaymentProviderAbstract {
     );
   }
 
+  private async expireSupdancePendingCheckouts(
+    customer: string,
+    assertLease: () => Promise<void>
+  ) {
+    const sessions = await stripe.checkout.sessions
+      .list({ customer, status: 'open', limit: 100 })
+      .autoPagingToArray({ limit: 1000 });
+    if (sessions.length === 1000) {
+      throw new BadRequestException('Too many pending checkout sessions');
+    }
+    for (const session of sessions) {
+      if (session.mode !== 'subscription') continue;
+      await assertLease();
+      // If the old session completed concurrently, expiration fails. In that
+      // case no replacement is created, and the next request rechecks Stripe.
+      await stripe.checkout.sessions.expire(session.id);
+    }
+    await assertLease();
+  }
+
   async embedded(
     uniqueId: string,
     organizationId: string,
     userId: string,
     body: BillingSubscribeDto,
     allowTrial: boolean
+  ) {
+    if (!isSupdanceSaasEnabled()) {
+      return this.embeddedCheckout(uniqueId, organizationId, userId, body, allowTrial);
+    }
+    return withSaasStripeCustomerLease(
+      ioRedis,
+      organizationId,
+      (assertLease) =>
+        this.embeddedCheckout(uniqueId, organizationId, userId, body, allowTrial, assertLease),
+      'checkout'
+    );
+  }
+
+  private async embeddedCheckout(
+    uniqueId: string,
+    organizationId: string,
+    userId: string,
+    body: BillingSubscribeDto,
+    allowTrial: boolean,
+    assertLease?: () => Promise<void>
   ) {
     const id = makeId(10);
     const priceData = pricing[body.billing];
@@ -1274,15 +1316,24 @@ export class StripeService extends PaymentProviderAbstract {
         },
       }));
 
-    return this.createEmbeddedCheckout(
-      uniqueId,
-      id,
-      customer,
-      body,
-      findPrice!.id,
-      userId,
-      allowTrial
+    const createCheckout = () => this.createEmbeddedCheckout(
+      uniqueId, id, customer, body, findPrice!.id, userId, allowTrial
     );
+    if (!assertLease) return createCheckout();
+    return createSaasStripeCheckout({
+      customerId: customer,
+      loadSubscriptions: () => this.loadSupdanceStripeSubscriptions(customer),
+      assertAvailable: () => this.assertSupdanceNewSubscriptionAvailable(),
+      expirePending: () => this.expireSupdancePendingCheckouts(customer, assertLease),
+      createCheckout: async () => {
+        await assertLease();
+        return createCheckout();
+      },
+      manageExisting: async () => ({
+        blocked: true,
+        portal: (await this.createBillingPortalLink(customer)).url,
+      }),
+    });
   }
 
   async subscribe(
@@ -1291,6 +1342,26 @@ export class StripeService extends PaymentProviderAbstract {
     userId: string,
     body: BillingSubscribeDto,
     allowTrial: boolean
+  ) {
+    if (!isSupdanceSaasEnabled()) {
+      return this.subscribeCheckout(uniqueId, organizationId, userId, body, allowTrial);
+    }
+    return withSaasStripeCustomerLease(
+      ioRedis,
+      organizationId,
+      (assertLease) =>
+        this.subscribeCheckout(uniqueId, organizationId, userId, body, allowTrial, assertLease),
+      'checkout'
+    );
+  }
+
+  private async subscribeCheckout(
+    uniqueId: string,
+    organizationId: string,
+    userId: string,
+    body: BillingSubscribeDto,
+    allowTrial: boolean,
+    assertLease?: () => Promise<void>
   ) {
     const id = makeId(10);
     const priceData = pricing[body.billing];
@@ -1368,13 +1439,17 @@ export class StripeService extends PaymentProviderAbstract {
           userId,
           allowTrial
         );
-      if (isSupdanceSaasEnabled()) {
+      if (assertLease) {
         return createSaasStripeCheckout({
           customerId: customer,
           loadSubscriptions: () =>
             this.loadSupdanceStripeSubscriptions(customer),
           assertAvailable: () => this.assertSupdanceNewSubscriptionAvailable(),
-          createCheckout,
+          expirePending: () => this.expireSupdancePendingCheckouts(customer, assertLease),
+          createCheckout: async () => {
+            await assertLease();
+            return createCheckout();
+          },
           manageExisting: async () => ({
             portal: (await this.createBillingPortalLink(customer)).url,
           }),

@@ -2,7 +2,9 @@
 
 import {
   FC,
+  useEffect,
   useMemo,
+  useState,
 } from 'react';
 import {
   PostComment,
@@ -15,6 +17,7 @@ import { Checkbox } from '@gitroom/react/form/checkbox';
 import clsx from 'clsx';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useIntegration } from '@gitroom/frontend/components/launches/helpers/use.integration';
+import { useCustomProviderFunction } from '@gitroom/frontend/components/launches/helpers/use.custom.provider.function';
 import { Input } from '@gitroom/react/form/input';
 import { TiktokPreview } from '@gitroom/frontend/components/new-launch/providers/tiktok/tiktok.preview';
 import { TikTokMusicSelector } from '@gitroom/frontend/components/new-launch/providers/tiktok/tiktok.music';
@@ -23,8 +26,9 @@ import { TikTokLocationSelector } from '@gitroom/frontend/components/new-launch/
 const TikTokSettings: FC<{
   values?: any;
 }> = (props) => {
-  const { watch, register } = useSettings();
+  const { watch, register, getValues, setValue } = useSettings();
   const { value, integration } = useIntegration();
+  const { get: runProviderFunction } = useCustomProviderFunction();
   const t = useT();
 
   // Music and location come from the Business API (v1.3) - the legacy Content
@@ -44,11 +48,57 @@ const TikTokSettings: FC<{
   const brand_content_toggle = watch('brand_content_toggle');
   const content_posting_method = watch('content_posting_method');
   const isUploadMode = content_posting_method === 'UPLOAD';
+  const selectedPrivacy = watch('privacy_level');
+  const channelId = integration?.id;
+  const shouldQueryPrivacy =
+    integration?.identifier === 'tiktok' && !isUploadMode;
+  const [privacyResponse, setPrivacyResponse] = useState<{
+    channelId: string;
+    options: string[];
+  } | null>(null);
+  const [privacyRequest, setPrivacyRequest] = useState(0);
+
+  useEffect(() => {
+    if (!shouldQueryPrivacy || !channelId) return;
+
+    let cancelled = false;
+    setPrivacyResponse(null);
+    const loadPrivacyOptions = async () => {
+      let options: string[] = [];
+      try {
+        const response = await runProviderFunction('creatorPrivacyOptions');
+        if (Array.isArray(response)) {
+          options = response.filter(
+            (option): option is string => typeof option === 'string'
+          );
+        }
+      } catch {
+        // An unavailable creator response leaves the picker empty.
+      }
+      if (cancelled) return;
+
+      const savedPrivacy = getValues('privacy_level');
+      if (savedPrivacy && !options.includes(savedPrivacy)) {
+        setValue('privacy_level', '', { shouldValidate: true });
+      }
+      setPrivacyResponse({ channelId, options });
+    };
+    void loadPrivacyOptions();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    channelId,
+    getValues,
+    privacyRequest,
+    runProviderFunction,
+    setValue,
+    shouldQueryPrivacy,
+  ]);
 
   // TikTok ignores every setting except the title / content when the posting
   // method is UPLOAD, so we hide them rather than pretend they apply. The fields
-  // stay mounted and registered: their values must survive the switch, and
-  // TikTokDto still requires most of them at save time.
+  // stay mounted and registered so an explicit choice survives switching modes.
   const directPostOnly = clsx(isUploadMode && 'invisible h-0 overflow-hidden');
 
   const tiktokRestrictionNotice = useMemo(() => {
@@ -65,7 +115,7 @@ const TikTokSettings: FC<{
     );
   }, [hasMedia, isUploadMode, isVideo, t]);
 
-  const privacyLevel = [
+  const privacyLabels = [
     {
       value: 'PUBLIC_TO_EVERYONE',
       label: t('public_to_everyone', 'Public to everyone'),
@@ -83,6 +133,14 @@ const TikTokSettings: FC<{
       label: t('self_only', 'Self only'),
     },
   ];
+  const creatorPrivacy =
+    privacyResponse?.channelId === channelId ? privacyResponse : null;
+  const privacyLevel = isBusiness
+    ? privacyLabels
+    : (creatorPrivacy?.options ?? []).flatMap((value) => {
+        const option = privacyLabels.find((label) => label.value === value);
+        return option ? [option] : [];
+      });
   const contentPostingMethod = [
     {
       value: 'DIRECT_POST',
@@ -136,10 +194,13 @@ const TikTokSettings: FC<{
       <div className={directPostOnly}>
         <Select
           label={t('label_who_can_see_this_video', 'Who can see this video?')}
-          disabled={isUploadMode}
-          {...register('privacy_level', {
-            value: 'PUBLIC_TO_EVERYONE',
-          })}
+          disabled={isUploadMode || privacyLevel.length === 0}
+          {...register('privacy_level')}
+          value={
+            privacyLevel.some(({ value }) => value === selectedPrivacy)
+              ? selectedPrivacy
+              : ''
+          }
         >
           <option value="">{t('select', 'Select')}</option>
           {privacyLevel.map((item) => (
@@ -148,6 +209,27 @@ const TikTokSettings: FC<{
             </option>
           ))}
         </Select>
+        {shouldQueryPrivacy && privacyLevel.length === 0 && (
+          creatorPrivacy ? (
+            <div className="text-[12px]" role="status">
+              {t(
+                'tiktok_privacy_options_unavailable',
+                'TikTok returned no available visibility options.'
+              )}{' '}
+              <button
+                type="button"
+                className="underline"
+                onClick={() => setPrivacyRequest((request) => request + 1)}
+              >
+                {t('try_again', 'Try again')}
+              </button>
+            </div>
+          ) : (
+            <div className="text-[12px]" role="status">
+              {t('loading', 'Loading…')}
+            </div>
+          )
+        )}
       </div>
       <div className="text-[14px] mt-[10px] mb-[18px] text-balance">
         {t(
