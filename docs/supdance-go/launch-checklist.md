@@ -89,6 +89,8 @@ node --experimental-strip-types --test tests/supdance/*.test.mjs
 
 ## A. 预发布环境准备
 
+- [ ] 全新 SQL-only Temporal 使用 `SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES=true` 跳过 auto-setup 自带的示例属性，为应用保留 Text 类型字段额度。确认默认命名空间中的 `organizationId` 与 `postId` 均为 Text。保留已有命名空间中这两个属性的类型和历史。
+
 - [ ] 记录原部署 commit、镜像 digest、数据库版本、Temporal/Redis 配置与原有排期数量；确认能定位实际运行版本。
 - [ ] 创建独立预发布域名、数据库、Redis/队列和对象存储前缀，避免测试 worker 消费生产任务。
 - [ ] 使用独立测试用社交 app 或平台允许的测试配置；生产域名回调与预发布回调分别登记。

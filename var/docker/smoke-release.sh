@@ -19,6 +19,7 @@ docker run -d --rm --network "$prefix" --name "$prefix-db" \
 docker run -d --rm --network "$prefix" --name "$prefix-redis" redis:7.2-alpine >/dev/null
 docker run -d --network "$prefix" --name "$prefix-temporal" \
   -e DB=postgres12 -e DB_PORT=5432 -e POSTGRES_USER=fixture -e POSTGRES_PWD=fixture \
+  -e SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES=true \
   -e "POSTGRES_SEEDS=$prefix-db" temporalio/auto-setup:1.28.1 >/dev/null
 
 ready=false
@@ -83,7 +84,17 @@ for _ in {1..60}; do
     })).catch(() => process.exit(1));
   ' && docker exec "$prefix-temporal" temporal workflow describe \
       --address "$prefix-temporal:7233" --workflow-id supdance-post-dispatch >/dev/null 2>&1; then
-    printf '%s\n' "Production image served pricing, auth and worker health and registered the dispatcher."
+    docker exec "$prefix-temporal" temporal operator search-attribute list -o json \
+      --address "$prefix-temporal:7233" --namespace default |
+      docker exec -i "$prefix-app" node -e '
+        const { customAttributes } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        for (const name of ["organizationId", "postId"]) {
+          if (customAttributes[name] !== "INDEXED_VALUE_TYPE_TEXT") {
+            throw new Error("Missing or incompatible Temporal search attribute: " + name);
+          }
+        }
+      '
+    printf '%s\n' "Production image served pricing, auth and worker health and registered the dispatcher and search attributes."
     exit 0
   fi
   sleep 2
