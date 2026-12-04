@@ -29,6 +29,8 @@ const expected = Object.entries(amounts).flatMap(([plan, amounts]) => amounts.ma
 const calls = [];
 let account = 'acct_fixture', prices = structuredClone(expected), subscriptions = [], hasMore = false;
 let subscriptionPages;
+let checkoutPages;
+let expireStatus = 'expired';
 let localSub = null;
 const org = { id: 'fixture-price-catalog', paymentId: 'cus_fixture' };
 const list = data => ({object:'list', has_more:false, data});
@@ -50,7 +52,17 @@ const server = http.createServer(async (req, res) => {
       break;
     case 'GET /v1/subscriptions/sub_fixture': result = {id:'sub_fixture', latest_invoice:null}; break;
     case 'GET /v1/checkout/sessions':
+      result = checkoutPages?.get(url.searchParams.get('starting_after')) || list([]);
+      break;
     case 'GET /v1/promotion_codes': result = list([]); break;
+    case 'POST /v1/checkout/sessions/cs_ours/expire':
+      if (expireStatus === 'rejected') {
+        res.writeHead(400, {'content-type':'application/json'});
+        res.end(JSON.stringify({error:{type:'invalid_request_error',message:'The Checkout Session has completed'}}));
+        return;
+      }
+      result = {id:'cs_ours',status:expireStatus};
+      break;
     case 'POST /v1/checkout/sessions': result = { id:'cs_fixture', url:'https://example.invalid/checkout', client_secret:'fixture_reply' }; break;
     case 'POST /v1/billing_portal/sessions': result = {url:'https://example.invalid/portal'}; break;
     case 'POST /v1/customers/cus_fixture': result = {id:'cus_fixture'}; break;
@@ -135,9 +147,10 @@ async function run() {
   assert.equal(calls.length,0);
   process.env.SUPDANCE_CONFIG_ENVIRONMENT = 'test';
   const team = {billing:'TEAM', period:'YEARLY'};
+  const attribution = {datafast_visitor_id:'fixture-visitor',datafast_session_id:'fixture-session'};
   setHostedChannelsReady(['youtube']);
   await service.subscribe(...args(standard));
-  await service.embedded(undefined, org.id, 'fixture-buyer',team,true);
+  await service.embedded(undefined, org.id, 'fixture-buyer',{...team,...attribution},true);
   assert.deepEqual(calls.filter(c=>c.route==='POST /v1/checkout/sessions').map(c=>c.form.get('line_items[0][price]')),
     ['price_standard_monthly','price_team_yearly']);
   assert.ok(calls.filter(c=>c.route==='POST /v1/checkout/sessions').every(c=>c.form.get('currency')==='usd'));
@@ -147,8 +160,56 @@ async function run() {
     assert.equal(returned.pathname,'/launches');
     assert.equal(returned.searchParams.get('check'),form.get('subscription_data[metadata][uniqueId]'));
     assert.equal(returned.searchParams.has('trialStart'),embedded);
+    assert.equal(form.get('metadata[supdance_go_workspace]'),org.id);
+    if (embedded) {
+      assert.equal(form.get('metadata[datafast_visitor_id]'),attribution.datafast_visitor_id);
+      assert.equal(form.get('metadata[datafast_session_id]'),attribution.datafast_session_id);
+    }
     if (!embedded) assert.equal(new URL(form.get('cancel_url')).search,'?cancel=true&plan=STANDARD&period=MONTHLY');
   }
+  const ownedSession = {id:'cs_ours', customer:'cus_fixture', status:'open', mode:'subscription',
+    metadata:{supdance_go_workspace:org.id}};
+  const otherCheckout = {...ownedSession,id:'cs_external',metadata:{company:'another-product'},
+    success_url:'https://other.example.invalid/thanks'};
+  const invoiceCheckout = {...ownedSession,id:'cs_one_off',mode:'payment'};
+  const legacyCheckout = {...ownedSession,id:'cs_legacy',metadata:{},
+    success_url:process.env.FRONTEND_URL+'/launches?onboarding=true&check=existing-reference'};
+  const queryWrites = () => calls.filter(({route}) => route.startsWith('POST /v1/checkout/sessions'))
+    .map(({route}) => route);
+  const checkout = [() => service.subscribe(...args(team)), () => service.embedded(...args(team))];
+  for (const start of checkout) {
+    checkoutPages = new Map([
+      [null,{...list([invoiceCheckout,otherCheckout]),has_more:true}],
+      [otherCheckout.id,list([ownedSession])],
+    ]);
+    calls.length = 0;
+    await start();
+    assert.deepEqual(queryWrites(),['POST /v1/checkout/sessions/cs_ours/expire','POST /v1/checkout/sessions']);
+    for (const unsafe of [
+      legacyCheckout,
+      {...ownedSession,id:'cs_other_workspace',metadata:{supdance_go_workspace:'wrong-workspace'}},
+      {...ownedSession,id:'cs_other_customer',customer:'cus_elsewhere'},
+      {...ownedSession,id:'cs_already_complete',status:'complete'},
+    ]) {
+      checkoutPages = new Map([[null,list([ownedSession,unsafe])]]);
+      calls.length = 0;
+      await assert.rejects(start(), error=>error.getStatus()===409 &&
+        (unsafe!==legacyCheckout || error.getResponse().code==='LEGACY_CHECKOUT_OPEN'));
+      assert.deepEqual(queryWrites(),[],'The entire page is checked before any session is changed');
+    }
+    checkoutPages = new Map([[null,list([ownedSession])]]);
+    for (const [status, message] of [
+      ['complete', /expiration could not be confirmed/],
+      ['rejected', /The Checkout Session has completed/],
+    ]) {
+      expireStatus = status;
+      calls.length = 0;
+      await assert.rejects(start(), message);
+      assert.deepEqual(queryWrites(),['POST /v1/checkout/sessions/cs_ours/expire']);
+    }
+    expireStatus = 'expired';
+  }
+  checkoutPages = undefined;
   localSub = {subscriptionTier:'STANDARD', provider:'stripe', isLifetime:false, identifier:'tracked-fixture'};
   const managed = {
     id:'sub_fixture', customer:'cus_fixture', status:'active',

@@ -2,7 +2,7 @@ import { stripeClient, StripeMerchantConfigService, type StripeMerchantSnapshot 
 import { checkStripeMerchant, inspectStripeCatalog } from './payment/supdance-stripe-catalog';
 import Stripe from 'stripe';
 import { StripeWebhookInbox } from './payment/stripe-webhook-inbox.service';
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Organization, Subscription, User } from '@prisma/client';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
@@ -44,6 +44,7 @@ import {
 export type BillingObservation = { status: string; localPlan: string | null; merchantPlan: string | null; subscriptionId: string | null };
 export const repairableDifferences = ['missing_entitlement', 'extra_entitlement', 'plan_mismatch',
   'identifier_mismatch', 'trial_mismatch', 'cancellation_mismatch', 'channel_limit_mismatch'];
+const checkoutWorkspaceField = 'supdance_go_workspace';
 
 @PaymentProvider({ provider: STRIPE_PROVIDER })
 export class StripeService extends PaymentProviderAbstract {
@@ -1067,7 +1068,8 @@ export class StripeService extends PaymentProviderAbstract {
     body: BillingSubscribeDto,
     price: string,
     userId: string,
-    allowTrial: boolean
+    allowTrial: boolean,
+    workspaceId?: string
   ) {
     const user = await this._userService.getUserById(userId);
 
@@ -1113,11 +1115,16 @@ export class StripeService extends PaymentProviderAbstract {
           ud,
         },
       },
-      ...(body.datafast_session_id && body.datafast_visitor_id
+      ...(workspaceId || (body.datafast_session_id && body.datafast_visitor_id)
         ? {
             metadata: {
-              datafast_visitor_id: body.datafast_visitor_id,
-              datafast_session_id: body.datafast_session_id,
+              ...(workspaceId ? { [checkoutWorkspaceField]: workspaceId } : {}),
+              ...(body.datafast_session_id && body.datafast_visitor_id
+                ? {
+                    datafast_visitor_id: body.datafast_visitor_id,
+                    datafast_session_id: body.datafast_session_id,
+                  }
+                : {}),
             },
           }
         : {}),
@@ -1144,7 +1151,8 @@ export class StripeService extends PaymentProviderAbstract {
     body: BillingSubscribeDto,
     price: string,
     userId: string,
-    allowTrial: boolean
+    allowTrial: boolean,
+    workspaceId?: string
   ) {
     const isUtm = body.utm ? `&utm_source=${encodeURIComponent(body.utm)}` : '';
 
@@ -1164,6 +1172,7 @@ export class StripeService extends PaymentProviderAbstract {
         process.env['FRONTEND_URL'] +
         `/launches?onboarding=true${allowTrial ? '&trialStart=true' : ''}&check=${uniqueId}${isUtm}`,
       ...(isSupdanceSaasEnabled() ? { currency: 'usd', adaptive_pricing: { enabled: false } } : {}),
+      ...(workspaceId ? { metadata: { [checkoutWorkspaceField]: workspaceId } } : {}),
       mode: 'subscription',
       subscription_data: {
         ...(allowTrial ? { trial_period_days: 7 } : {}),
@@ -1455,6 +1464,7 @@ export class StripeService extends PaymentProviderAbstract {
 
   private async expireSupdancePendingCheckouts(
     customer: string,
+    workspaceId: string,
     assertLease: () => Promise<void>
   ) {
     const sessions = await this.stripe.checkout.sessions
@@ -1463,12 +1473,39 @@ export class StripeService extends PaymentProviderAbstract {
     if (sessions.length === 1000) {
       throw new BadRequestException('Too many pending checkout sessions');
     }
-    for (const session of sessions) {
-      if (session.mode !== 'subscription') continue;
+    const appOrigin = new URL(process.env.FRONTEND_URL!).origin;
+    const pending = sessions.filter((session) => {
+      if (session.mode !== 'subscription') return false;
+      const workspace = session.metadata?.[checkoutWorkspaceField];
+      if (!workspace) {
+        // Older sessions used this return route but carried no workspace identity.
+        const returnUrl = session.return_url || session.success_url;
+        if (returnUrl && URL.canParse(returnUrl)) {
+          const url = new URL(returnUrl);
+          if (url.origin === appOrigin && url.pathname === '/launches' &&
+            url.searchParams.get('onboarding') === 'true' && url.searchParams.has('check')) {
+            throw new ConflictException({
+              code: 'LEGACY_CHECKOUT_OPEN',
+              message: 'An earlier checkout is still open. Complete it or wait for it to expire.',
+            });
+          }
+        }
+        return false;
+      }
+      const sessionCustomer = typeof session.customer === 'string' ? session.customer : session.customer?.id;
+      if (workspace !== workspaceId || sessionCustomer !== customer || session.status !== 'open') {
+        throw new ConflictException('Pending checkout ownership could not be verified');
+      }
+      return true;
+    });
+    for (const session of pending) {
       await assertLease();
       // If the old session completed concurrently, expiration fails. In that
       // case no replacement is created, and the next request rechecks Stripe.
-      await this.stripe.checkout.sessions.expire(session.id);
+      const expired = await this.stripe.checkout.sessions.expire(session.id);
+      if (expired.id !== session.id || expired.status !== 'expired') {
+        throw new ConflictException('Pending checkout expiration could not be confirmed');
+      }
     }
     await assertLease();
   }
@@ -1525,14 +1562,14 @@ export class StripeService extends PaymentProviderAbstract {
     const findPrice = initialPrice ?? await this.getPlanPrice(body);
 
     const createCheckout = () => this.createEmbeddedCheckout(
-      uniqueId, id, customer, body, findPrice!.id, userId, allowTrial
+      uniqueId, id, customer, body, findPrice!.id, userId, allowTrial, assertLease ? organizationId : undefined
     );
     if (!assertLease) return createCheckout();
     return createSaasStripeCheckout({
       customerId: customer,
       loadSubscriptions: () => this.loadSupdanceStripeSubscriptions(customer),
       assertAvailable: () => this.assertSupdanceNewSubscriptionAvailable(),
-      expirePending: () => this.expireSupdancePendingCheckouts(customer, assertLease),
+      expirePending: () => this.expireSupdancePendingCheckouts(customer, organizationId, assertLease),
       createCheckout: async () => {
         await assertLease();
         return createCheckout();
@@ -1606,7 +1643,8 @@ export class StripeService extends PaymentProviderAbstract {
           body,
           findPrice!.id,
           userId,
-          allowTrial
+          allowTrial,
+          assertLease ? organizationId : undefined
         );
       if (assertLease) {
         return createSaasStripeCheckout({
@@ -1614,7 +1652,7 @@ export class StripeService extends PaymentProviderAbstract {
           loadSubscriptions: () =>
             this.loadSupdanceStripeSubscriptions(customer),
           assertAvailable: () => this.assertSupdanceNewSubscriptionAvailable(),
-          expirePending: () => this.expireSupdancePendingCheckouts(customer, assertLease),
+          expirePending: () => this.expireSupdancePendingCheckouts(customer, organizationId, assertLease),
           createCheckout: async () => {
             await assertLease();
             return createCheckout();

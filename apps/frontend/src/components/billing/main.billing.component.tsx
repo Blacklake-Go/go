@@ -693,6 +693,11 @@ export const MainBillingComponent: FC<{
             }),
           });
           if (supdanceSaas && !response.ok) {
+            if (response.status === 409 &&
+              (await response.json().catch(() => null))?.code === 'LEGACY_CHECKOUT_OPEN') {
+              toast.show('还有一笔待付款订单。请完成该订单，或等待它失效后再试。', 'warning');
+              return;
+            }
             throw new Error('Subscription request failed');
           }
           const { id, url, portal, blocked, requiresAction, clientSecret } =
