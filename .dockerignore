@@ -9,6 +9,7 @@ dist
 .nx
 /apps/frontend/.next
 /apps/backend/dist
+/apps/orchestrator/dist
 /apps/workers/dist
 /apps/cron/dist
 /apps/commands/dist
@@ -21,3 +22,7 @@ dist
 .git
 .github
 reports
+**/.env
+**/.env.*
+!/.env.example
+!/.env.supdance.example
