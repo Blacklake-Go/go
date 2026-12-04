@@ -2,20 +2,51 @@ import { Redis } from 'ioredis';
 
 // Create a mock Redis implementation for testing environments
 class MockRedis {
-  private data: Map<string, any> = new Map();
+  private data = new Map<string, any>();
+  private expirations = new Map<string, number>();
 
-  async get(key: string) {
+  private read(key: string) {
+    const deadline = this.expirations.get(key);
+    if (deadline !== undefined && Date.now() >= deadline) {
+      this.data.delete(key);
+      this.expirations.delete(key);
+    }
     return this.data.get(key);
   }
 
-  async set(key: string, value: any) {
+  async get(key: string) {
+    return this.read(key);
+  }
+
+  async getdel(key: string) {
+    const value = this.read(key);
+    this.data.delete(key);
+    this.expirations.delete(key);
+    return value;
+  }
+
+  async set(
+    key: string,
+    value: any,
+    unit?: 'EX' | 'PX',
+    ttl?: number,
+    condition?: 'NX'
+  ) {
+    if (condition === 'NX' && this.read(key) !== undefined) {
+      return null;
+    }
     this.data.set(key, value);
+    if (unit && ttl !== undefined) {
+      this.expirations.set(key, Date.now() + ttl * (unit === 'EX' ? 1000 : 1));
+    } else {
+      this.expirations.delete(key);
+    }
     return 'OK';
   }
 
   async del(key: string) {
-    this.data.delete(key);
-    return 1;
+    this.expirations.delete(key);
+    return Number(this.data.delete(key));
   }
 
   async rpush(key: string, value: any) {

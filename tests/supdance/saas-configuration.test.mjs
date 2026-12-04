@@ -26,6 +26,10 @@ const configured = () => ({
   SUPDANCE_PRIVACY_URL: 'https://go.example.com/privacy',
   SUPDANCE_SOURCE_URL: 'https://github.com/example/project/tree/test-commit',
   SUPDANCE_SUPPORT_EMAIL: 'support@example.com',
+  EMAIL_PROVIDER: 'resend',
+  EMAIL_FROM_ADDRESS: 'login@example.com',
+  EMAIL_FROM_NAME: 'Fixture mail',
+  RESEND_API_KEY: 'synthetic',
   ENCRYPTION_PROVIDER: 'local',
   ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
 });
@@ -90,6 +94,37 @@ test('hosted mode requires encrypted writes with a real 32-byte local key', () =
   }
 });
 
+test('hosted mode requires a complete transactional mail configuration', () => {
+  for (const key of [
+    'EMAIL_PROVIDER',
+    'EMAIL_FROM_ADDRESS',
+    'EMAIL_FROM_NAME',
+    'RESEND_API_KEY',
+  ]) {
+    const env = configured();
+    delete env[key];
+    assert.throws(() => assertSupdanceSaasConfiguration(env), new RegExp(key));
+  }
+  const smtp = {
+    ...configured(),
+    EMAIL_PROVIDER: 'nodemailer',
+    EMAIL_HOST: 'smtp.example.com',
+    EMAIL_PORT: '587',
+    EMAIL_SECURE: 'false',
+    EMAIL_USER: 'synthetic',
+    EMAIL_PASS: 'synthetic',
+  };
+  assert.doesNotThrow(() => assertSupdanceSaasConfiguration(smtp));
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...smtp, EMAIL_PORT: '0' }), /EMAIL_PORT/);
+  assert.throws(
+    () => assertSupdanceSaasConfiguration({
+      ...configured(), EMAIL_PROVIDER: 'ses', SES_REGION: 'us-east-1',
+      SES_ACCESS_KEY: 'synthetic',
+    }),
+    /SES access credentials/
+  );
+});
+
 test('KMS supports instance roles but rejects partial explicit credentials', () => {
   const kms = {
     ...configured(),
@@ -138,6 +173,24 @@ test('empty allowlist exposes no managed channels, even with credentials', () =>
   };
   assert.doesNotThrow(() => assertSupdanceSaasConfiguration(env));
   assert.equal(isSupdanceManagedProvider('x', env), false);
+});
+
+test('X follows the same credential precedence in the catalog and OAuth adapter', () => {
+  const env = {
+    ...configured(),
+    SUPDANCE_MANAGED_PROVIDERS: 'x',
+    X_API_KEY: 'synthetic',
+    X_API_SECRET: 'synthetic',
+  };
+  assert.equal(isSupdanceManagedProvider('x', env), true);
+  const oauth2 = {
+    ...configured(),
+    SUPDANCE_MANAGED_PROVIDERS: 'x',
+    X_OAUTH2_CLIENT_ID: 'synthetic',
+    X_OAUTH2_CLIENT_SECRET: 'synthetic',
+  };
+  assert.equal(isSupdanceManagedProvider('x', oauth2), true);
+  assert.equal(isSupdanceManagedProvider('x', { ...env, X_OAUTH2_CLIENT_ID: 'partial' }), false);
 });
 
 test('hosted mode requires an operator-owned support address', () => {

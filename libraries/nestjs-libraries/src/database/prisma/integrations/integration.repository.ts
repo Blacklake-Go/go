@@ -13,6 +13,50 @@ import {
   integrationEncryptedFields,
 } from '@gitroom/nestjs-libraries/services/encryption.service';
 
+type RefreshCredentialFields = Pick<
+  Integration,
+  | 'id'
+  | 'organizationId'
+  | 'providerIdentifier'
+  | 'internalId'
+  | 'rootInternalId'
+  | 'token'
+  | 'refreshToken'
+  | 'tokenExpiration'
+  | 'inBetweenSteps'
+>;
+
+export type IntegrationRefreshSnapshot = {
+  channel: Integration;
+  expected: RefreshCredentialFields;
+  peers: RefreshCredentialFields[];
+};
+
+export function sameRefreshCredentials(first: Integration, second: Integration) {
+  const expiration = (row: Integration) =>
+    row.tokenExpiration ? new Date(row.tokenExpiration).getTime() : null;
+  return (
+    first.token === second.token &&
+    first.refreshToken === second.refreshToken &&
+    first.inBetweenSteps === second.inBetweenSteps &&
+    expiration(first) === expiration(second)
+  );
+}
+
+function refreshCredentialFields(row: Integration): RefreshCredentialFields {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    providerIdentifier: row.providerIdentifier,
+    internalId: row.internalId,
+    rootInternalId: row.rootInternalId,
+    token: row.token,
+    refreshToken: row.refreshToken,
+    tokenExpiration: row.tokenExpiration,
+    inBetweenSteps: row.inBetweenSteps,
+  };
+}
+
 @Injectable()
 export class IntegrationRepository {
   private storage = UploadFactory.createStorage();
@@ -365,34 +409,6 @@ export class IntegrationRepository {
     });
   }
 
-  // the permissions granted at connect, as the platform reported them
-  saveScopes(org: string, id: string, scopes: string[]) {
-    return this._integration.model.integration.updateMany({
-      where: {
-        id,
-        organizationId: org,
-      },
-      data: {
-        scopes: JSON.stringify(scopes),
-      },
-    });
-  }
-
-  disconnectChannel(org: string, id: string) {
-    return this._integration.model.integration.update({
-      select: {
-        id: true,
-      },
-      where: {
-        id,
-        organizationId: org,
-      },
-      data: {
-        refreshNeeded: true,
-      },
-    });
-  }
-
   async getIntegrationByInternalId(org: string, internalId: string) {
     return this.decryptTokens(
       await this._integration.model.integration.findFirst({
@@ -483,7 +499,7 @@ export class IntegrationRepository {
     timezone?: number,
     customInstanceDetails?: string,
     rootInternalId?: string,
-    expectedRootInternalId?: string | null
+    grantedScopes?: string[]
   ) {
     token = await this._encryptionService.encrypt(token);
     refreshToken = await this._encryptionService.encrypt(refreshToken);
@@ -500,15 +516,12 @@ export class IntegrationRepository {
     // A connect that lands on another provider's channel with the same id
     // replaces it: it starts from its own id as root, and keeps no refresh
     // token of the previous provider's login
-    const previous =
-      expectedRootInternalId === undefined
-        ? await this._integration.model.integration.findUnique({
-            where: {
-              organizationId_internalId: { organizationId: org, internalId },
-            },
-            select: { providerIdentifier: true, rootInternalId: true },
-          })
-        : null;
+    const previous = await this._integration.model.integration.findUnique({
+      where: {
+        organizationId_internalId: { organizationId: org, internalId },
+      },
+      select: { providerIdentifier: true, rootInternalId: true },
+    });
     const providerChanges =
       !!previous && previous.providerIdentifier !== provider;
     const movesTo =
@@ -516,6 +529,9 @@ export class IntegrationRepository {
     const rootChanges =
       !!previous && !!movesTo && previous.rootInternalId !== movesTo;
 
+    const scopes = grantedScopes
+      ? { scopes: JSON.stringify(grantedScopes) }
+      : {};
     const update: Prisma.IntegrationUncheckedUpdateInput = {
       ...(additionalSettings
         ? { additionalSettings: JSON.stringify(additionalSettings) }
@@ -529,6 +545,9 @@ export class IntegrationRepository {
         : {}),
       ...(picture ? { picture } : {}),
       profile: username,
+      ...((rootChanges || providerChanges) && !grantedScopes
+        ? { scopes: null }
+        : scopes),
       providerIdentifier: provider,
       token,
       // never wipe a stored refresh token with an empty one, unless the
@@ -572,6 +591,7 @@ export class IntegrationRepository {
           deletedAt: null,
         },
         data: {
+          ...scopes,
           token,
           refreshToken,
           refreshNeeded: false,
@@ -581,35 +601,6 @@ export class IntegrationRepository {
         },
       });
     };
-
-    // A token renewal is only stored while the channel still has the root it
-    // was read with. A reconnect in between moved it to another login, whose
-    // tokens must not be overwritten, nor copied over with the previous ones.
-    // A renewal never brings a deleted channel back.
-    if (expectedRootInternalId !== undefined) {
-      const { count } = await this._integration.model.integration.updateMany({
-        where: {
-          organizationId: org,
-          internalId,
-          rootInternalId: expectedRootInternalId,
-          deletedAt: null,
-        },
-        data: update,
-      });
-
-      if (count && oneTimeToken) {
-        await copyToSameLogin(expectedRootInternalId, {
-          organizationId: org,
-          internalId,
-        });
-      }
-
-      return this.decryptTokens(
-        await this._integration.model.integration.findFirst({
-          where: { organizationId: org, internalId },
-        })
-      );
-    }
 
     const upsert = await this._integration.model.integration.upsert({
       where: {
@@ -621,6 +612,7 @@ export class IntegrationRepository {
       create: {
         type: type as any,
         name,
+        ...scopes,
         providerIdentifier: provider,
         token,
         profile: username,
@@ -656,6 +648,111 @@ export class IntegrationRepository {
     return this.decryptTokens(upsert);
   }
 
+  async readRefreshSnapshot(
+    integration: Integration,
+    sharedLogin = false
+  ): Promise<IntegrationRefreshSnapshot | null> {
+    if (
+      !integration.id ||
+      !integration.organizationId ||
+      !integration.providerIdentifier ||
+      !integration.internalId
+    ) {
+      return null;
+    }
+
+    const model = this._integration.model.integration;
+    const row = await model.findFirst({
+      where: {
+        id: integration.id,
+        organizationId: integration.organizationId,
+        providerIdentifier: integration.providerIdentifier,
+        internalId: integration.internalId,
+        rootInternalId: integration.rootInternalId ?? null,
+        disabled: false,
+        deletedAt: null,
+      },
+    });
+
+    if (!row) {
+      return null;
+    }
+
+    const channel = await this.decryptTokens(row);
+    const peers: RefreshCredentialFields[] = [];
+    // A shared login receives the rotated credentials only while it still has
+    // the same tokens as the one that requested the renewal.
+    if (sharedLogin && row.rootInternalId && channel.refreshToken) {
+      const siblings = await model.findMany({
+        where: {
+          id: { not: row.id },
+          rootInternalId: row.rootInternalId,
+          providerIdentifier: row.providerIdentifier,
+          deletedAt: null,
+        },
+      });
+      for (const sibling of siblings) {
+        const credentials = await this.decryptTokens(sibling);
+        if (
+          credentials.refreshToken === channel.refreshToken &&
+          credentials.token === channel.token
+        ) {
+          peers.push(refreshCredentialFields(sibling));
+        }
+      }
+    }
+
+    return { channel, expected: refreshCredentialFields(row), peers };
+  }
+
+  async saveRefreshedCredentials(
+    snapshot: IntegrationRefreshSnapshot,
+    accessToken: string,
+    refreshToken?: string,
+    expiresIn = 999999999
+  ) {
+    const model = this._integration.model.integration;
+    const data: Prisma.IntegrationUncheckedUpdateInput = {
+      token: await this._encryptionService.encrypt(accessToken),
+      ...(refreshToken
+        ? { refreshToken: await this._encryptionService.encrypt(refreshToken) }
+        : {}),
+      ...(expiresIn
+        ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
+        : {}),
+      refreshNeeded: false,
+    };
+    const { count } = await model.updateMany({
+      where: { ...snapshot.expected, disabled: false, deletedAt: null },
+      data,
+    });
+
+    if (count === 1 && snapshot.peers.length) {
+      await model.updateMany({
+        where: { deletedAt: null, OR: snapshot.peers },
+        data,
+      });
+    }
+
+    return count === 1;
+  }
+
+  async markRefreshProblem(
+    snapshot: IntegrationRefreshSnapshot,
+    kind: 'refreshNeeded' | 'inBetweenSteps'
+  ) {
+    const { count } = await this._integration.model.integration.updateMany({
+      where: {
+        ...snapshot.expected,
+        disabled: false,
+        deletedAt: null,
+        [kind]: false,
+      },
+      data: { [kind]: true },
+    });
+    return count === 1;
+  }
+
   async needsToBeRefreshed() {
     const integrations = await this._integration.model.integration.findMany({
       where: {
@@ -671,19 +768,6 @@ export class IntegrationRepository {
     return Promise.all(integrations.map((p) => this.decryptTokens(p)));
   }
 
-  async setBetweenRefreshSteps(id: string) {
-    return this._integration.model.integration.update({
-      select: {
-        id: true,
-      },
-      where: {
-        id,
-      },
-      data: {
-        inBetweenSteps: true,
-      },
-    });
-  }
   // Only the attempt that flips the flag reports it, so parallel failed
   // refreshes of an already flagged channel do not notify again
   async refreshNeeded(org: string, id: string) {

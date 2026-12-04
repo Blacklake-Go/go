@@ -357,6 +357,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       name: data.name!,
       picture: data?.picture || '',
       username: '',
+      scopes,
     };
   }
 

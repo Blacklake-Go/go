@@ -74,16 +74,21 @@ export async function createSaasStripeCheckout<TCheckout, TManage>(input: {
   assertAvailable: () => void | Promise<void>;
   createCheckout: () => Promise<TCheckout>;
   manageExisting: () => Promise<TManage>;
+  expirePending?: () => Promise<void>;
 }): Promise<TCheckout | TManage> {
-  if (
+  const hasSubscription = async () =>
     hasSaasStripeSubscriptionToManage(
       input.customerId,
       await input.loadSubscriptions()
-    )
-  ) {
+    );
+  if (await hasSubscription()) {
     return input.manageExisting();
   }
   await input.assertAvailable();
+  if (input.expirePending) {
+    await input.expirePending();
+    if (await hasSubscription()) return input.manageExisting();
+  }
   return input.createCheckout();
 }
 
@@ -190,23 +195,22 @@ const releaseLease = `
 export async function withSaasStripeCustomerLease<T>(
   redis: SaasBillingRedis,
   customerId: string,
-  work: (assertLease: () => Promise<void>) => Promise<T>
+  work: (assertLease: () => Promise<void>) => Promise<T>,
+  scope: 'reconcile' | 'checkout' = 'reconcile'
 ): Promise<T> {
-  const key = `supdance:stripe:reconcile:${customerId}`;
+  const key = `supdance:stripe:${scope}:${customerId}`;
   const owner = randomUUID();
   const ttl = 120_000;
   if ((await redis.set(key, owner, 'PX', ttl, 'NX')) !== 'OK') {
     // Throwing makes the HTTP request fail, so Stripe retries instead of
     // acknowledging a notification that has not been reconciled.
-    throw new Error(
-      'Stripe subscription reconciliation is busy; retry required'
-    );
+    throw new Error(`Stripe subscription ${scope} is busy; retry required`);
   }
   let lost = false;
   const assertLease = async () => {
     if (lost || (await redis.eval(renewLease, 1, key, owner, ttl)) !== 1) {
       lost = true;
-      throw new Error('Stripe subscription reconciliation lease was lost');
+      throw new Error(`Stripe subscription ${scope} lease was lost`);
     }
   };
   const heartbeat = setInterval(() => {

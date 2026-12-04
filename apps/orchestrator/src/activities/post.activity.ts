@@ -35,6 +35,14 @@ import {
   RefreshToken,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
+import { EncryptionService } from '@gitroom/nestjs-libraries/services/encryption.service';
+import {
+  protectWorkflowIntegration,
+  protectWorkflowRefresh,
+  protectYoutubePending,
+  readYoutubePending,
+} from './workflow.credentials';
+
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 function slimPost(post: any) {
   if (!post) return post;
@@ -105,12 +113,16 @@ export class PostActivity {
     private _refreshIntegrationService: RefreshIntegrationService,
     private _webhookService: WebhooksService,
     private _temporalService: TemporalService,
-    private _subscriptionService: SubscriptionService
+    private _subscriptionService: SubscriptionService,
+    private _encryptionService: EncryptionService
   ) {}
 
   @ActivityMethod()
   async getIntegrationById(orgId: string, id: string) {
-    return this._integrationService.getIntegrationById(orgId, id);
+    return protectWorkflowIntegration(
+      this._encryptionService,
+      await this._integrationService.getIntegrationById(orgId, id)
+    );
   }
 
   @ActivityMethod()
@@ -125,7 +137,7 @@ export class PostActivity {
 
       await this._temporalService.client
         .getRawClient()
-        .workflow.signalWithStart('postWorkflowV112', {
+        .workflow.signalWithStart('postWorkflowV115', {
           workflowId: `post_${post.id}`,
           taskQueue: 'main',
           signal: 'poke',
@@ -170,11 +182,17 @@ export class PostActivity {
       }
     }
     const post = await this._postService.getPostById(postId, orgId);
-    if (post.deletedAt) {
+    if (!post || post.deletedAt) {
       return false;
     }
 
-    return reanchorInterval(post);
+    return reanchorInterval({
+      ...post,
+      integration: await protectWorkflowIntegration(
+        this._encryptionService,
+        post.integration
+      ),
+    });
   }
 
   @ActivityMethod()
@@ -199,7 +217,18 @@ export class PostActivity {
 
     // only the root drives the pre-publish sleep and the repeat schedule,
     // the rest are comments
-    const [root, ...comments] = getPosts.map(slimPost);
+    const [root, ...comments] = await Promise.all(
+      getPosts.map(async (post) => {
+        const slim = slimPost(post);
+        if (slim.integration) {
+          slim.integration = await protectWorkflowIntegration(
+            this._encryptionService,
+            slim.integration
+          );
+        }
+        return slim;
+      })
+    );
     return [reanchorInterval(root), ...comments];
   }
 
@@ -511,7 +540,15 @@ export class PostActivity {
       /**empty**/
     }
 
-    return postNow;
+    return Promise.all(
+      postNow.map((result) =>
+        protectYoutubePending(
+          this._encryptionService,
+          integration.providerIdentifier,
+          result
+        )
+      )
+    );
   }
 
   @ActivityMethod()
@@ -521,8 +558,18 @@ export class PostActivity {
       integration.providerIdentifier
     );
 
-    return this.handleDisconnect(integration, () =>
-      getIntegration.checkPostStatus(integration.token, pendingData, integration)
+    const data = await readYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      pendingData
+    );
+    const result = await this.handleDisconnect(integration, () =>
+      getIntegration.checkPostStatus(integration.token, data, integration)
+    );
+    return protectYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      result
     );
   }
 
@@ -532,13 +579,23 @@ export class PostActivity {
     const getIntegration = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
     );
+    const data = await readYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      pendingData
+    );
 
-    return withHeartbeat(() =>
+    const result = await withHeartbeat(() =>
       this.handleDisconnect(integration, () =>
         this.refreshAndRepeat(integration, (current) =>
-          getIntegration.finalizePost(current.token, pendingData, current)
+          getIntegration.finalizePost(current.token, data, current)
         )
       )
+    );
+    return protectYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      result
     );
   }
 
@@ -688,7 +745,7 @@ export class PostActivity {
         await timer(10000);
       }
 
-      return refresh;
+      return protectWorkflowRefresh(this._encryptionService, refresh);
     } catch (err) {
       await this._refreshIntegrationService.setBetweenSteps(
         integration,
@@ -733,7 +790,7 @@ export class PostActivity {
         await timer(10000);
       }
 
-      return refresh;
+      return protectWorkflowRefresh(this._encryptionService, refresh);
     } catch (err) {
       await this._refreshIntegrationService.setBetweenSteps(
         integration,

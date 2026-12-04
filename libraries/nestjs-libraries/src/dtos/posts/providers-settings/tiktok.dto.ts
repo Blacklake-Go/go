@@ -77,6 +77,7 @@ export class TikTokDto {
   })
   title: string;
 
+  @ValidateIf((post: TikTokDto) => post.content_posting_method !== 'UPLOAD')
   @IsIn([
     'PUBLIC_TO_EVERYONE',
     'MUTUAL_FOLLOW_FRIENDS',
@@ -86,9 +87,9 @@ export class TikTokDto {
   @IsString()
   @JSONSchema({
     description:
-      'Applied only when content_posting_method=DIRECT_POST. Ignored by TikTok on UPLOAD.',
+      'Required when content_posting_method=DIRECT_POST. Ignored by TikTok on UPLOAD.',
   })
-  privacy_level:
+  privacy_level?:
     | 'PUBLIC_TO_EVERYONE'
     | 'MUTUAL_FOLLOW_FRIENDS'
     | 'FOLLOWER_OF_CREATOR'

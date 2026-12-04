@@ -15,7 +15,10 @@ export const supdanceManagedProviderCredentials: Record<
   string,
   readonly (readonly string[])[]
 > = {
-  x: [['X_API_KEY', 'X_API_SECRET']],
+  x: [
+    ['X_OAUTH2_CLIENT_ID', 'X_OAUTH2_CLIENT_SECRET'],
+    ['X_API_KEY', 'X_API_SECRET'],
+  ],
   facebook: [['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET']],
   instagram: [['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET']],
   'instagram-standalone': [['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET']],
@@ -66,6 +69,10 @@ function hasCredentialSet(
   provider: string,
   env: SupdanceSaasEnvironment
 ): boolean {
+  if (provider === 'x' && (env.X_OAUTH2_CLIENT_ID || env.X_OAUTH2_CLIENT_SECRET)) {
+    return !!env.X_OAUTH2_CLIENT_ID?.trim() && !!env.X_OAUTH2_CLIENT_SECRET?.trim();
+  }
+
   // The upstream GMB adapter chooses ID and secret independently. A partial
   // override would mix credentials from two different Google applications.
   if (
@@ -208,6 +215,37 @@ export function getSupdanceSaasConfigurationIssues(
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.SUPDANCE_SUPPORT_EMAIL || '')) {
     issues.push('SUPDANCE_SUPPORT_EMAIL must configure a valid email address');
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.EMAIL_FROM_ADDRESS || '')) {
+    issues.push('EMAIL_FROM_ADDRESS must configure a valid sender address');
+  }
+  requireValue('EMAIL_FROM_NAME');
+  switch (env.EMAIL_PROVIDER) {
+    case 'resend':
+      requireValue('RESEND_API_KEY');
+      break;
+    case 'nodemailer': {
+      for (const key of ['EMAIL_HOST', 'EMAIL_USER', 'EMAIL_PASS']) {
+        requireValue(key);
+      }
+      const port = Number(env.EMAIL_PORT);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        issues.push('EMAIL_PORT must be a valid SMTP port');
+      }
+      if (env.EMAIL_SECURE !== 'true' && env.EMAIL_SECURE !== 'false') {
+        issues.push('EMAIL_SECURE must be exactly true or false');
+      }
+      break;
+    }
+    case 'ses':
+      requireValue('SES_REGION');
+      if (!!env.SES_ACCESS_KEY?.trim() !== !!env.SES_SECRET_ACCESS_KEY?.trim()) {
+        issues.push('Explicit SES access credentials must be supplied as a pair');
+      }
+      break;
+    default:
+      issues.push('EMAIL_PROVIDER must be resend, nodemailer or ses in SupDance SaaS mode');
   }
 
   // Upstream treats any non-empty NOT_SECURED value (including "false") as

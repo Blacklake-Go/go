@@ -6,15 +6,20 @@ on:
       - 'apps/frontend/**'
       - 'apps/backend/src/main.ts'
       - 'apps/backend/src/api/routes/**'
+      - 'apps/backend/src/services/auth/**'
+      - 'apps/backend/test/**'
       - 'apps/backend/src/public-api/routes/**'
-      - 'apps/orchestrator/src/main.ts'
+      - 'apps/orchestrator/src/**'
+      - 'apps/orchestrator/test/**'
       - 'libraries/helpers/src/configuration/supdance*'
       - 'libraries/helpers/src/supdance/**'
       - 'libraries/nestjs-libraries/src/integrations/**'
       - 'libraries/nestjs-libraries/src/services/stripe.service.ts'
       - 'libraries/nestjs-libraries/src/services/payment/supdance*'
       - 'libraries/nestjs-libraries/src/database/prisma/integrations/**'
+      - 'libraries/nestjs-libraries/src/database/prisma/posts/**'
       - 'libraries/nestjs-libraries/src/database/prisma/subscriptions/**'
+      - 'libraries/nestjs-libraries/src/database/prisma/users/**'
       - 'libraries/react-shared-libraries/src/helpers/variable.context.tsx'
       - 'libraries/react-shared-libraries/src/helpers/safe.image.tsx'
       - 'libraries/react-shared-libraries/src/helpers/image.with.fallback.tsx'
@@ -103,6 +108,12 @@ jobs:
         run: pnpm exec prisma generate --schema libraries/nestjs-libraries/src/database/prisma/schema.prisma
       - name: Verify frontend routing and image fallbacks
         run: node --test tests/frontend/*.test.cjs
+      - name: Verify publishing and OAuth regressions
+        run: >-
+          node --test
+          apps/backend/test/oauth.granted-scopes.test.cjs
+          apps/backend/test/post.submission-idempotency.test.cjs
+          apps/orchestrator/test/post.workflow.timeout.test.cjs
       - name: Build API service
         working-directory: apps/backend
         env:

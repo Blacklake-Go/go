@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
 import { Provider, User } from '@prisma/client';
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@gitroom/nestjs-libraries/dtos/auth/login.user.dto';
@@ -266,33 +267,50 @@ export class AuthService {
   }
 
   async forgot(email: string) {
-    const user = await this._userService.getUserByEmail(email);
+    const user = await this._userService.getUserByEmail(email.toLowerCase());
     if (!user || user.providerName !== Provider.LOCAL) {
       return false;
     }
 
-    const resetValues = AuthChecker.signJWT({
-      id: user.id,
-      expires: dayjs().add(20, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
-    });
+    const resetToken = randomBytes(32).toString('base64url');
+    const digest = createHash('sha256').update(resetToken).digest('hex');
+    const passwordVersion = createHash('sha256').update(user.password).digest('hex');
+    await ioRedis.set(
+      `auth:password-reset:${digest}`,
+      JSON.stringify({ userId: user.id, passwordVersion }),
+      'EX',
+      20 * 60
+    );
 
     await this._emailService.sendEmailSync(
       user.email,
       'Reset your password',
-      `You have requested to reset your password. <br />Click <a href="${process.env.FRONTEND_URL}/auth/forgot/${resetValues}">here</a> to reset your password<br />The link will expire in 20 minutes`
+      `You have requested to reset your password. <br />Click <a href="${process.env.FRONTEND_URL}/auth/forgot/${resetToken}">here</a> to reset your password<br />The link will expire in 20 minutes`
     );
   }
 
-  forgotReturn(body: ForgotReturnPasswordDto) {
-    const user = AuthChecker.verifyJWT(body.token) as {
-      id: string;
-      expires: string;
+  async forgotReturn(body: ForgotReturnPasswordDto) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(body.token)) {
+      return false;
+    }
+    const digest = createHash('sha256').update(body.token).digest('hex');
+    const reset = await ioRedis.getdel(`auth:password-reset:${digest}`);
+    if (!reset) {
+      return false;
+    }
+    const { userId, passwordVersion } = JSON.parse(reset) as {
+      userId: string;
+      passwordVersion: string;
     };
-    if (typeof user.id !== 'string' || dayjs(user.expires).isBefore(dayjs())) {
+    const user = await this._userService.getUserById(userId);
+    if (
+      user?.providerName !== Provider.LOCAL ||
+      createHash('sha256').update(user.password).digest('hex') !== passwordVersion
+    ) {
       return false;
     }
 
-    return this._userService.updatePassword(user.id, body.password);
+    return this._userService.updatePassword(user.id, body.password, user.password);
   }
 
   async activate(code: string, tracking: string) {

@@ -1,11 +1,20 @@
-import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
+import { isTikTokInboxReceipt } from '@gitroom/helpers/utils/tiktok.inbox.receipt';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Post as PostBody } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import {
   APPROVED_SUBMIT_FOR_ORDER,
   CreationMethod,
   Integration,
   Post,
+  Prisma,
   State,
 } from '@prisma/client';
 import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto';
@@ -17,7 +26,7 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import utc from 'dayjs/plugin/utc';
-import { v4 as uuidv4 } from 'uuid';
+import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { capitalize } from 'lodash';
 import { CreateTagDto } from '@gitroom/nestjs-libraries/dtos/posts/create.tag.dto';
 import {
@@ -30,6 +39,31 @@ dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
 
+const diagnosticSecretFields = new Set([
+  'token', 'accesstoken', 'access_token', 'refreshtoken', 'refresh_token',
+  'authorization', 'cookie', 'password', 'uploaduri', 'uploadurl', 'upload_url',
+  'apikey', 'api_key', 'clientsecret', 'client_secret', 'custominstancedetails',
+]);
+
+function diagnosticJson(value: any): string {
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object') {
+        value = parsed;
+      } else {
+        return value;
+      }
+    } catch {
+      return value;
+    }
+  }
+
+  return JSON.stringify(value, (key, field) =>
+    diagnosticSecretFields.has(key.toLowerCase()) ? undefined : field
+  );
+}
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -39,7 +73,8 @@ export class PostsRepository {
     private _tags: PrismaRepository<'tags'>,
     private _tagsPosts: PrismaRepository<'tagsPosts'>,
     private _errors: PrismaRepository<'errors'>,
-    private _encryptionService: EncryptionService
+    private _encryptionService: EncryptionService,
+    private _transaction: PrismaTransaction
   ) {}
 
   // A post that was loaded with its whole channel carries the tokens of the
@@ -164,6 +199,11 @@ export class PostsRepository {
     });
   }
 
+  private isUnconfirmedError(error?: string | null) {
+    return error === 'Could not confirm the post status' ||
+      error === 'Could not publish after several attempts';
+  }
+
   // Post.error persists the raw serialized workflow failure; only curated
   // provider messages are surfaced to the calendar and the public API —
   // bad_body failures whose message came from a provider handleErrors
@@ -179,13 +219,10 @@ export class PostsRepository {
       return null;
     }
     // the post may be live, but the platform never gave a final status
-    if (
-      error === 'Could not confirm the post status' ||
-      error === 'Could not publish after several attempts'
-    ) {
-      return `Your post was sent to ${capitalize(
+    if (this.isUnconfirmedError(error)) {
+      return `Postiz could not confirm whether your post was published on ${capitalize(
         integration?.providerIdentifier
-      )}, but we couldn't confirm it was published. Please check your ${
+      )}. Please check your ${
         integration?.name
       } account before posting again to avoid duplicates.`;
     }
@@ -301,6 +338,14 @@ export class PostsRepository {
     for (const row of list) {
       const post = {
         ...row,
+        awaitingPlatformAction:
+          row.state === 'PUBLISHED' &&
+          isTikTokInboxReceipt(
+            row.integration.providerIdentifier,
+            row.releaseId,
+            row.releaseURL
+          ),
+        outcomeUnconfirmed: row.state === 'ERROR' && this.isUnconfirmedError(row.error),
         // the stored error stays on the row after a retry succeeds
         error:
           row.state === 'ERROR'
@@ -436,7 +481,16 @@ export class PostsRepository {
     ]);
 
     return {
-      posts,
+      posts: posts.map((post) => ({
+        ...post,
+        awaitingPlatformAction:
+          post.state === 'PUBLISHED' &&
+          isTikTokInboxReceipt(
+            post.integration.providerIdentifier,
+            post.releaseId,
+            post.releaseURL
+          ),
+      })),
       total,
       page,
       limit,
@@ -764,7 +818,7 @@ export class PostsRepository {
       data: {
         state,
         ...(err
-          ? { error: typeof err === 'string' ? err : JSON.stringify(err) }
+          ? { error: diagnosticJson(err) }
           : {}),
       },
       include: {
@@ -780,11 +834,11 @@ export class PostsRepository {
       try {
         await this._errors.model.errors.create({
           data: {
-            message: typeof err === 'string' ? err : JSON.stringify(err),
+            message: diagnosticJson(err),
             organizationId: update.organizationId,
             platform: update.integration.providerIdentifier,
             postId: update.id,
-            body: typeof body === 'string' ? body : JSON.stringify(body),
+            body: diagnosticJson(body),
           },
         });
       } catch (err) {}
@@ -880,6 +934,95 @@ export class PostsRepository {
     // of them in the editor brings the others.
     batchId?: string
   ) {
+    return this._transaction.model.$transaction(
+      async (db) => {
+        let submissionId: string | undefined;
+        const clientId = body.value[0]?.id;
+        if (clientId && state !== 'update') {
+          const candidateId = uuidv5(
+            JSON.stringify([orgId, body.integration.id, clientId]),
+            'a89e38a2-65b7-4d78-89dc-1389355551e4'
+          );
+          // Concurrent retries must wait for the whole thread to be saved.
+          await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${candidateId}, 0)) IS NULL AS locked`;
+          const prior = await db.post.findUnique({ where: { id: candidateId } });
+          if (prior) {
+            if (
+              prior.organizationId !== orgId ||
+              prior.integrationId !== body.integration.id
+            ) {
+              throw new NotFoundException('Post not found');
+            }
+            if (prior.deletedAt) {
+              throw new ConflictException(
+                'This submission was already saved and deleted'
+              );
+            }
+            return { previousPost: undefined, posts: [prior], replayed: true };
+          }
+
+          // The editor sends temporary IDs for new posts and the actual database
+          // IDs and group for edits. Keep edits, including rescheduling, on the
+          // original code path.
+          const editingRoot = await db.post.findUnique({
+            where: { id: clientId },
+            select: { organizationId: true },
+          });
+          if (editingRoot && editingRoot.organizationId !== orgId) {
+            throw new NotFoundException('Post not found');
+          }
+          const editingGroup =
+            !editingRoot &&
+            body.group &&
+            (await db.post.findFirst({
+              where: {
+                organizationId: orgId,
+                integrationId: body.integration.id,
+                group: body.group,
+                deletedAt: null,
+                parentPostId: null,
+              },
+              select: { id: true },
+            }));
+          if (!editingRoot && !editingGroup) {
+            submissionId = candidateId;
+          }
+        }
+
+        return this.writePost(
+          db,
+          state,
+          orgId,
+          date,
+          body,
+          tags,
+          creationMethod,
+          inter,
+          keepGroup,
+          batchId,
+          submissionId
+        );
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        timeout: 20_000,
+      }
+    );
+  }
+
+  private async writePost(
+    db: Prisma.TransactionClient,
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string,
+    body: PostBody,
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter: number | undefined,
+    keepGroup: boolean,
+    batchId: string | undefined,
+    submissionId: string | undefined
+  ) {
     const posts: Post[] = [];
     const uuid = uuidv4();
     const group = keepGroup && body.group ? body.group : uuid;
@@ -890,7 +1033,7 @@ export class PostsRepository {
     const existingBatchId =
       body.group || ids.length
         ? (
-            await this._post.model.post.findFirst({
+            await db.post.findFirst({
               where: {
                 organizationId: orgId,
                 deletedAt: null,
@@ -916,6 +1059,7 @@ export class PostsRepository {
         !posts.length && body.automationId !== undefined
           ? { automationId: body.automationId || null }
           : {};
+      const newRootId = posts.length === 0 ? submissionId : undefined;
       const updateData = (type: 'create' | 'update') => ({
         publishDate: dayjs(date).toDate(),
         integration: {
@@ -963,11 +1107,15 @@ export class PostsRepository {
       });
 
       posts.push(
-        await this._post.model.post.upsert({
+        await db.post.upsert({
           where: {
-            id: value.id || uuidv4(),
+            id: newRootId || value.id || uuidv4(),
+            organizationId: orgId,
           },
-          create: { ...updateData('create') },
+          create: {
+            ...updateData('create'),
+            ...(newRootId ? { id: newRootId } : {}),
+          },
           update: {
             ...updateData('update'),
             lastMessage: {
@@ -981,7 +1129,7 @@ export class PostsRepository {
       );
 
       if (posts.length === 1) {
-        await this._tagsPosts.model.tagsPosts.deleteMany({
+        await db.tagsPosts.deleteMany({
           where: {
             post: {
               id: posts[0].id,
@@ -990,7 +1138,7 @@ export class PostsRepository {
         });
 
         if (tags.length) {
-          const tagsList = await this._tags.model.tags.findMany({
+          const tagsList = await db.tags.findMany({
             where: {
               orgId: orgId,
               deletedAt: null,
@@ -1001,7 +1149,7 @@ export class PostsRepository {
           });
 
           if (tagsList.length) {
-            await this._post.model.post.update({
+            await db.post.update({
               where: {
                 id: posts[posts.length - 1].id,
               },
@@ -1022,7 +1170,7 @@ export class PostsRepository {
 
     const previousPost = body.group
       ? (
-          await this._post.model.post.findFirst({
+          await db.post.findFirst({
             where: {
               organizationId: orgId,
               group: body.group,
@@ -1037,7 +1185,7 @@ export class PostsRepository {
       : undefined;
 
     if (body.group && !keepGroup) {
-      await this._post.model.post.updateMany({
+      await db.post.updateMany({
         where: {
           organizationId: orgId,
           group: body.group,
@@ -1053,7 +1201,7 @@ export class PostsRepository {
     // keepGroup: the updated rows still carry the old group, so sweep only the
     // rows dropped from it (removed comments) by id instead of by group.
     if (body.group && keepGroup) {
-      await this._post.model.post.updateMany({
+      await db.post.updateMany({
         where: {
           organizationId: orgId,
           group: body.group,
@@ -1069,7 +1217,7 @@ export class PostsRepository {
       });
     }
 
-    return { previousPost, posts };
+    return { previousPost, posts, replayed: false };
   }
 
   async submit(id: string, order: string, buyerOrganizationId: string) {

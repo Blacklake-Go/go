@@ -1074,7 +1074,7 @@ export class PostsService {
     try {
       await this._temporalService.client
         .getRawClient()
-        ?.workflow.start('postWorkflowV112', {
+        ?.workflow.start('postWorkflowV115', {
           workflowId: `post_${postId}`,
           taskQueue: 'main',
           workflowIdConflictPolicy: 'TERMINATE_EXISTING',
@@ -1228,7 +1228,7 @@ export class PostsService {
     keepGroup = false
   ): Promise<any[]> {
     const postList = [];
-    const batchId = uuidv4();
+    let batchId = uuidv4();
 
     // an automation of another organization or platform is never attached,
     // and one that was deleted since the editor loaded the post is removed
@@ -1280,7 +1280,7 @@ export class PostsService {
         content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
       }));
 
-      const { posts } = await this._postRepository.createOrUpdatePost(
+      const { posts, replayed } = await this._postRepository.createOrUpdatePost(
         body.type,
         orgId,
         body.type === 'now'
@@ -1296,6 +1296,19 @@ export class PostsService {
 
       if (!posts?.length) {
         return [] as any[];
+      }
+
+      postList.push({
+        postId: posts[0].id,
+        integration: post.integration.id,
+      });
+      if (replayed) {
+        // A partially saved batch can be retried after its first channel was
+        // committed. New channels should join that same batch.
+        if (postList.length === 1 && posts[0].batchId) {
+          batchId = posts[0].batchId;
+        }
+        continue;
       }
 
       // the platform sends the comments only to a subscribed channel, saving a
@@ -1321,10 +1334,6 @@ export class PostsService {
       }
 
       Sentry.metrics.count('post_created', 1);
-      postList.push({
-        postId: posts[0].id,
-        integration: post.integration.id,
-      });
     }
 
     return postList;

@@ -5,7 +5,7 @@ import {
   Inject,
   Injectable,
 } from '@nestjs/common';
-import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
+import { IntegrationRepository, sameRefreshCredentials, type IntegrationRefreshSnapshot } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import {
   AnalyticsData,
@@ -17,7 +17,7 @@ import dayjs from 'dayjs';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
-import { bindSupdanceOAuthProvider } from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
+import { registerOAuthState } from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
 import { automationsEnabled } from '@gitroom/helpers/utils/automations.enabled';
 import {
   NotEnoughScopes,
@@ -123,7 +123,7 @@ export class IntegrationService {
     timezone?: number,
     customInstanceDetails?: string,
     rootInternalId?: string,
-    expectedRootInternalId?: string | null
+    grantedScopes?: string[]
   ) {
     const uploadedPicture = picture
       ? picture?.indexOf('imagedelivery.net') > -1
@@ -152,12 +152,8 @@ export class IntegrationService {
       timezone,
       customInstanceDetails,
       rootInternalId,
-      expectedRootInternalId
+      grantedScopes
     );
-  }
-
-  saveScopes(org: string, id: string, scopes: string[]) {
-    return this._integrationRepository.saveScopes(org, id, scopes);
   }
 
   // Channels connected before their permissions were saved: the platform is
@@ -319,8 +315,20 @@ export class IntegrationService {
   }
 
   async disconnectChannel(orgId: string, integration: Integration, err = '') {
-    await this._integrationRepository.disconnectChannel(orgId, integration.id);
-    await this.informAboutRefreshError(orgId, integration, err);
+    if (integration.organizationId !== orgId) {
+      return;
+    }
+    const snapshot = await this.readRefreshSnapshot(integration);
+    if (
+      snapshot &&
+      sameRefreshCredentials(
+        snapshot.channel,
+        await this.decryptTokens(integration)
+      ) &&
+      (await this.markRefreshProblem(snapshot, 'refreshNeeded'))
+    ) {
+      await this.informAboutRefreshError(orgId, snapshot.channel, err);
+    }
   }
 
   // A reconnect that came back from a different provider (MIGRATE_PROVIDERS):
@@ -449,59 +457,38 @@ export class IntegrationService {
     return this._integrationRepository.refreshNeeded(org, id);
   }
 
-  async setBetweenRefreshSteps(id: string) {
-    return this._integrationRepository.setBetweenRefreshSteps(id);
+  readRefreshSnapshot(integration: Integration, sharedLogin = false) {
+    return this._integrationRepository.readRefreshSnapshot(
+      integration,
+      sharedLogin
+    );
+  }
+
+  saveRefreshedCredentials(
+    snapshot: IntegrationRefreshSnapshot,
+    accessToken: string,
+    refreshToken?: string,
+    expiresIn?: number
+  ) {
+    return this._integrationRepository.saveRefreshedCredentials(
+      snapshot,
+      accessToken,
+      refreshToken,
+      expiresIn
+    );
+  }
+
+  markRefreshProblem(
+    snapshot: IntegrationRefreshSnapshot,
+    kind: 'refreshNeeded' | 'inBetweenSteps'
+  ) {
+    return this._integrationRepository.markRefreshProblem(snapshot, kind);
   }
 
   async refreshTokens() {
     const integrations = await this._integrationRepository.needsToBeRefreshed();
     for (const integration of integrations) {
-      const provider = this._integrationManager.getSocialIntegration(
-        integration.providerIdentifier
-      );
-
-      const data = await this.refreshToken(provider, integration.refreshToken!);
-
-      if (!data) {
-        const flagged = await this._integrationRepository.refreshNeeded(
-          integration.organizationId,
-          integration.id
-        );
-        if (flagged) {
-          await this.informAboutRefreshError(
-            integration.organizationId,
-            integration
-          );
-        }
-        continue;
-      }
-
-      const { refreshToken, accessToken, expiresIn } = data;
-
-      await this.createOrUpdateIntegration(
-        undefined,
-        // a root that is a page id (older channels) names no login: other
-        // organizations' channels of that page can belong to other logins
-        !!provider.oneTimeToken &&
-          !provider.isPageId?.(integration.rootInternalId || ''),
-        integration.organizationId,
-        integration.name,
-        undefined,
-        'social',
-        integration.internalId,
-        integration.providerIdentifier,
-        accessToken,
-        refreshToken,
-        expiresIn,
-        undefined,
-        false,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        // stored only if no reconnect moved the channel meanwhile
-        integration.rootInternalId
-      );
+      await this._refreshIntegrationService.refresh(integration);
     }
   }
 
@@ -864,18 +851,21 @@ export class IntegrationService {
       );
     }
     const provider = this._integrationManager.getSocialIntegration(integration);
+    if (!this._integrationManager.isProviderConfigured(provider.identifier)) {
+      throw new HttpException(
+        'Channel setup is required',
+        HttpStatus.SERVICE_UNAVAILABLE
+      );
+    }
 
     try {
       const { codeVerifier, state, url } = await provider.generateAuthUrl();
 
-      await ioRedis.set(`organization:${state}`, org, 'EX', 3600);
-      await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
-      if (isSupdanceSaasEnabled()) {
-        await bindSupdanceOAuthProvider(ioRedis, state, provider.identifier);
-      }
-      if (redirectUrl) {
-        await ioRedis.set(`redirect:${state}`, redirectUrl, 'EX', 3600);
-      }
+      await registerOAuthState(ioRedis, provider.identifier, state, {
+        organizationId: org,
+        codeVerifier,
+        returnURL: redirectUrl,
+      });
 
       return { url };
     } catch (err) {

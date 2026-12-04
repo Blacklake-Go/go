@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HttpStatusCode } from 'axios';
 import { useRouter } from 'next/navigation';
 import { Redirect } from '@gitroom/frontend/components/layout/redirect';
@@ -56,6 +56,7 @@ export const ContinueIntegration: FC<{
   const [twoStepState, setTwoStepState] = useState<TwoStepState | null>(null);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const callbackStarted = useRef(false);
   const { data: self } = useSelf(logged);
   // loaded once the login's row exists, to tell it is in this workspace
   const { data: channels } = useChannelList(logged && !!twoStepState);
@@ -80,17 +81,10 @@ export const ContinueIntegration: FC<{
     [logged, push]
   );
   const modifiedParams = useMemo(() => {
-    if (provider === 'mewe') {
-      return {
-        state: searchParams.state || '',
-        code: searchParams.loginRequestToken || '',
-        refresh: searchParams.refresh || '',
-      };
-    }
     if (provider === 'x') {
       return {
-        state: searchParams.oauth_token || '',
-        code: searchParams.oauth_verifier || '',
+        state: searchParams.state || searchParams.oauth_token || '',
+        code: searchParams.code || searchParams.oauth_verifier || '',
         refresh: searchParams.refresh || '',
       };
     }
@@ -108,7 +102,10 @@ export const ContinueIntegration: FC<{
       return {
         ...searchParams,
         state: searchParams.state || '',
-        code: searchParams.code + '&&&&' + searchParams.device_id,
+        code:
+          searchParams.code && searchParams.device_id
+            ? searchParams.code + '&&&&' + searchParams.device_id
+            : '',
       };
     }
 
@@ -118,7 +115,10 @@ export const ContinueIntegration: FC<{
       const hashParams = new URLSearchParams(hash);
       return {
         state: hashParams.get('state') || searchParams.state || '',
-        code: hashParams.get('loginRequestToken') || '',
+        code:
+          hashParams.get('loginRequestToken') ||
+          searchParams.loginRequestToken ||
+          '',
         refresh: searchParams.refresh || '',
       };
     }
@@ -127,29 +127,46 @@ export const ContinueIntegration: FC<{
   }, []);
 
   useEffect(() => {
+    if (callbackStarted.current) {
+      return;
+    }
+    callbackStarted.current = true;
+
+    const error = searchParams.error || searchParams.denied;
+    if (error) {
+      setErrorMessage(
+        error === 'access_denied' || searchParams.denied
+          ? t('channel_authorization_denied', 'Authorization was declined')
+          : t(
+              'channel_authorization_failed',
+              'The platform could not authorize this channel'
+            )
+      );
+      setError(true);
+      return;
+    }
+    if (
+      typeof modifiedParams.state !== 'string' ||
+      !modifiedParams.state ||
+      typeof modifiedParams.code !== 'string' ||
+      !modifiedParams.code
+    ) {
+      setErrorMessage(
+        t(
+          'channel_authorization_missing',
+          'This authorization is incomplete. Please connect the channel again.'
+        )
+      );
+      setError(true);
+      return;
+    }
+
     (async () => {
       const timezone = String(newDayjs().utcOffset());
-
-      // Try public endpoint first (handles both public and fallback scenarios)
-      let data = await fetch(`/integrations/social-connect/${provider}`, {
+      const data = await fetch(`/integrations/social-connect/${provider}`, {
         method: 'POST',
         body: JSON.stringify({ ...modifiedParams, timezone }),
       });
-
-      // If public endpoint fails with specific errors, try authenticated endpoint
-      if (data.status === HttpStatusCode.BadRequest) {
-        const errorData = await data.json().catch(() => ({}));
-        // "Invalid connection type" means this wasn't started as a public flow
-        if (
-          errorData.message?.includes('Invalid connection type') ||
-          errorData.message?.includes('Invalid or expired state')
-        ) {
-          data = await fetch(`/integrations/social-connect/${provider}`, {
-            method: 'POST',
-            body: JSON.stringify({ ...modifiedParams, timezone }),
-          });
-        }
-      }
 
       if (data.status === HttpStatusCode.PreconditionFailed) {
         const { returnURL } = await data.json().catch(() => ({}));
@@ -239,7 +256,15 @@ export const ContinueIntegration: FC<{
         returnURL,
         'Channel Updated'
       );
-    })();
+    })().catch(() => {
+      setErrorMessage(
+        t(
+          'channel_authorization_failed',
+          'The platform could not authorize this channel'
+        )
+      );
+      setError(true);
+    });
   }, []);
 
   const onSave = useCallback(

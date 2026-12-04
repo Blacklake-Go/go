@@ -41,6 +41,18 @@ import { WhopProvider } from '@gitroom/nestjs-libraries/integrations/social/whop
 import { MeweProvider } from '@gitroom/nestjs-libraries/integrations/social/mewe.provider';
 import { TumblrProvider } from '@gitroom/nestjs-libraries/integrations/social/tumblr.provider';
 
+// Only providers with deployment-level credentials belong here. Providers
+// configured by a user during connect continue to use their existing flow.
+const channelCredentials = new Map<string, readonly [string, string]>([
+  ['facebook', ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET']],
+  ['instagram', ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET']],
+  ['instagram-standalone', ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET']],
+  ['threads', ['THREADS_APP_ID', 'THREADS_APP_SECRET']],
+  ['tiktok', ['TIKTOK_CLIENT_ID', 'TIKTOK_CLIENT_SECRET']],
+  ['tiktok-business', ['TIKTOK_BUSINESS_CLIENT_ID', 'TIKTOK_BUSINESS_CLIENT_SECRET']],
+  ['youtube', ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET']],
+]);
+
 export const socialIntegrationList: Array<SocialAbstract & SocialProvider> = [
   new XProvider(),
   new LinkedinProvider(),
@@ -130,6 +142,15 @@ export class IntegrationManager {
       .map(([from]) => from);
   }
 
+  isProviderConfigured(identifier: string) {
+    const pair = identifier === 'x'
+      ? process.env.X_OAUTH2_CLIENT_ID || process.env.X_OAUTH2_CLIENT_SECRET
+        ? ['X_OAUTH2_CLIENT_ID', 'X_OAUTH2_CLIENT_SECRET']
+        : ['X_API_KEY', 'X_API_SECRET']
+      : channelCredentials.get(identifier);
+    return pair?.every((key) => !!process.env[key]?.trim()) ?? true;
+  }
+
   async getAllIntegrations() {
     return {
       social: await Promise.all(
@@ -138,6 +159,7 @@ export class IntegrationManager {
           .map(async (p) => ({
             name: p.name,
             identifier: p.identifier,
+            configured: this.isProviderConfigured(p.identifier),
             toolTip: p.toolTip,
             editor: p.editor,
             isExternal: !!p.externalUrl,
@@ -279,6 +301,7 @@ export class IntegrationManager {
       .filter(
         (p) =>
           !this.isHiddenProvider(p.identifier) &&
+          this.isProviderConfigured(p.identifier) &&
           !p.externalUrl &&
           !p.customFields &&
           !p.isWeb3 &&

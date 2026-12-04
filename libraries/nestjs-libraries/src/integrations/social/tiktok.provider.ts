@@ -11,6 +11,7 @@ import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id'
 import {
   BadBody,
   Disconnect,
+  NotEnoughScopes,
   RefreshToken,
   SocialAbstract,
   ValidityMedia,
@@ -24,6 +25,7 @@ import { createReadStream } from 'fs';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 
 @Rules(
   [
@@ -380,50 +382,73 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       }${process?.env?.FRONTEND_URL}/integrations/social/tiktok`,
     };
 
-    const { access_token, refresh_token, scope, expires_in } = await (
-      await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+    const tokenResponse = await fetch(
+      'https://open.tiktokapis.com/v2/oauth/token/',
+      {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         method: 'POST',
         body: new URLSearchParams(value).toString(),
-      })
-    ).json();
+      }
+    );
+    const token = await tokenResponse.json().catch(() => null);
+    if (
+      !tokenResponse.ok ||
+      !token ||
+      typeof token.access_token !== 'string' ||
+      !token.access_token ||
+      typeof token.refresh_token !== 'string' ||
+      !token.refresh_token ||
+      typeof token.open_id !== 'string' ||
+      !token.open_id
+    ) {
+      throw new NotEnoughScopes(
+        'TikTok could not authorize this connection. Please connect the channel again.'
+      );
+    }
 
-    this.checkScopes(this.scopes, scope);
+    const scopes =
+      typeof token.scope === 'string'
+        ? token.scope.split(/[\s,]+/).filter(Boolean)
+        : [];
+    this.checkScopes(this.scopes, scopes);
 
-    const {
-      data: {
-        user: { avatar_url, display_name, open_id, username },
-      },
-    } = await (
-      await fetch(
-        'https://open.tiktokapis.com/v2/user/info/?fields=open_id,avatar_url,display_name,union_id,username',
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${access_token}`,
-          },
-        }
-      )
-    ).json();
+    const profileResponse = await fetch(
+      'https://open.tiktokapis.com/v2/user/info/?fields=open_id,avatar_url,display_name,username',
+      {
+        headers: {
+          Authorization: `Bearer ${token.access_token}`,
+        },
+      }
+    );
+    const profile = await profileResponse.json().catch(() => null);
+    const user = profile?.data?.user;
+    if (
+      !profileResponse.ok ||
+      profile?.error?.code !== 'ok' ||
+      user?.open_id !== token.open_id
+    ) {
+      throw new NotEnoughScopes(
+        'TikTok could not verify the authorized account. Please connect the channel again.'
+      );
+    }
 
     return {
-      id: open_id.replace(/-/g, ''),
-      name: display_name,
-      accessToken: access_token,
-      refreshToken: refresh_token,
-      expiresIn: Math.min(Number(expires_in) || 7200, 7200),
-      picture: avatar_url,
-      username: username,
+      id: token.open_id.replace(/-/g, ''),
+      name: user.display_name || '',
+      accessToken: token.access_token,
+      refreshToken: token.refresh_token,
+      expiresIn: Math.min(Number(token.expires_in) || 7200, 7200),
+      picture: user.avatar_url || '',
+      username: user.username || '',
+      scopes,
     };
   }
 
-  async maxVideoLength(accessToken: string) {
-    const {
-      data: { max_video_post_duration_sec },
-    } = await (
-      await fetch(
+  private async getCreatorInfo(accessToken: string) {
+    const { data, error } = await (
+      await this.fetch(
         'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
         {
           method: 'POST',
@@ -431,10 +456,32 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
             'Content-Type': 'application/json; charset=UTF-8',
             Authorization: `Bearer ${accessToken}`,
           },
+          signal: AbortSignal.timeout(10000),
         }
       )
     ).json();
 
+    if (error?.code !== 'ok' || !data) {
+      throw new Error('TikTok did not return creator information.');
+    }
+
+    return data;
+  }
+
+  @DashboardFunction()
+  async creatorPrivacyOptions(accessToken: string) {
+    const { privacy_level_options: options } = await this.getCreatorInfo(
+      accessToken
+    );
+    return Array.isArray(options)
+      ? [...new Set(options.filter((option): option is string => typeof option === 'string'))]
+      : [];
+  }
+
+  async maxVideoLength(accessToken: string) {
+    const { max_video_post_duration_sec } = await this.getCreatorInfo(
+      accessToken
+    );
     return {
       maxDurationSeconds: max_video_post_duration_sec,
     };
@@ -566,6 +613,16 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     const method = this.contentPostingMethod(firstPost);
 
     if (method === 'DIRECT_POST') {
+      const privacyLevel = firstPost.settings.privacy_level;
+      if (!privacyLevel) {
+        throw new BadBody(
+          '',
+          '{}',
+          '{}',
+          'Choose who can see this TikTok post before publishing.'
+        );
+      }
+
       return {
         post_info: {
           ...(isPhoto && firstPost.settings.title
@@ -575,8 +632,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
             ? { title: firstPost.message }
             : {}),
           ...(isPhoto ? { description: firstPost.message } : {}),
-          privacy_level:
-            firstPost.settings.privacy_level || 'PUBLIC_TO_EVERYONE',
+          privacy_level: privacyLevel,
           ...(isPhoto
             ? {}
             : { disable_duet: !this.assetBoolean(firstPost.settings.duet) }),
