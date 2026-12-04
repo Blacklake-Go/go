@@ -53,6 +53,7 @@ jobs:
         run: |
           docker push "$IMAGE"
           digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
-          size=$(docker image inspect --format '{{.Size}}' "$IMAGE")
-          printf '%s\n%s\n' "$digest" "$size"
-          printf 'Production candidate `%s`\n\nUnpacked image bytes: %s\n' "$digest" "$size" >> "$GITHUB_STEP_SUMMARY"
+          manifest=$(docker buildx imagetools inspect --raw "$digest")
+          size=$(jq -er '[.layers[].size] | add' <<< "$manifest")
+          printf '%s\nCompressed registry layers (bytes): %s\n' "$digest" "$size"
+          printf 'Production candidate `%s`\n\nCompressed registry layers (bytes): %s\n' "$digest" "$size" >> "$GITHUB_STEP_SUMMARY"
