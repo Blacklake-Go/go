@@ -541,23 +541,35 @@ export const MainBillingComponent: FC<{
       async () => {
         if (reactivate) {
           setLoading(true);
-          const { cancel_at } = await (
-            await fetch('/billing/cancel', {
+          try {
+            const response = await fetch('/billing/cancel', {
               method: 'POST',
               body: JSON.stringify({ cancel: false }),
-            })
-          ).json();
-          setSubscription((subs) => ({
-            ...subs!,
-            cancelAt: cancel_at,
-          }));
-
-          toast.show(
-            cancel_at
-              ? 'Your subscription was already active, so it is now set to cancel. Click Reactivate subscription again to keep it.'
-              : 'Subscription reactivated successfully'
-          );
-          setLoading(false);
+            });
+            if (!response.ok) {
+              throw new Error('Subscription reactivation failed');
+            }
+            const { cancel_at } = await response.json();
+            setSubscription((subs) => ({
+              ...subs!,
+              cancelAt: cancel_at,
+            }));
+            toast.show(
+              cancel_at
+                ? 'Your subscription was already active, so it is now set to cancel. Click Reactivate subscription again to keep it.'
+                : 'Subscription reactivated successfully'
+            );
+          } catch {
+            toast.show(
+              t(
+                'billing_reactivate_failed',
+                'We could not reactivate your subscription. Please try again or contact support.'
+              ),
+              'warning'
+            );
+          } finally {
+            setLoading(false);
+          }
           return;
         }
 

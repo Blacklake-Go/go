@@ -11,6 +11,8 @@ Object.assign(process.env, {
   SUPDANCE_SAAS_MODE: 'true', SUPDANCE_CONFIG_ENVIRONMENT: 'test', SUPDANCE_CONFIG_SETUP: 'false',
   SUPDANCE_MANAGED_PROVIDERS: 'youtube', STRIPE_ACCOUNT_ID: 'acct_fixture', STRIPE_SECRET_KEY: 'sk_test_fixture',
   STRIPE_PUBLISHABLE_KEY: 'pk_test_fixture', FRONTEND_URL: 'https://localhost:25427',
+  SUPDANCE_YOUTUBE_POLICY_VERSION: 'fixture-v1',
+  SUPDANCE_TERMS_URL: 'https://localhost:25427/terms', SUPDANCE_PRIVACY_URL: 'https://localhost:25427/privacy',
 });
 const libs = path.resolve(process.env.SUPDANCE_TEST_BACKEND_BUILD, 'libraries');
 const { StripeService } = require(path.join(libs, 'nestjs-libraries/src/services/stripe.service'));
@@ -26,6 +28,7 @@ const expected = Object.entries(amounts).flatMap(([plan, amounts]) => amounts.ma
 }));
 const calls = [];
 let account = 'acct_fixture', prices = structuredClone(expected), subscriptions = [], hasMore = false;
+let subscriptionPages;
 let localSub = null;
 const org = { id: 'fixture-price-catalog', paymentId: 'cus_fixture' };
 const list = data => ({object:'list', has_more:false, data});
@@ -42,7 +45,9 @@ const server = http.createServer(async (req, res) => {
     case 'GET /v1/prices':
       result = {...list(prices), has_more:hasMore};
       break;
-    case 'GET /v1/subscriptions': result = list(subscriptions); break;
+    case 'GET /v1/subscriptions':
+      result = subscriptionPages?.get(url.searchParams.get('starting_after')) || list(subscriptions);
+      break;
     case 'GET /v1/subscriptions/sub_fixture': result = {id:'sub_fixture', latest_invoice:null}; break;
     case 'GET /v1/checkout/sessions':
     case 'GET /v1/promotion_codes': result = list([]); break;
@@ -50,7 +55,7 @@ const server = http.createServer(async (req, res) => {
     case 'POST /v1/billing_portal/sessions': result = {url:'https://example.invalid/portal'}; break;
     case 'POST /v1/customers/cus_fixture': result = {id:'cus_fixture'}; break;
     case 'POST /v1/invoices/create_preview': result = {amount_due:4000}; break;
-    case 'POST /v1/subscriptions/sub_fixture': result = {id:'sub_fixture'}; break;
+    case 'POST /v1/subscriptions/sub_fixture': result = {id:'sub_fixture', cancel_at: 1760000000}; break;
     default: res.writeHead(400, {'content-type':'application/json'}); res.end(JSON.stringify({error:{message:'Unknown fixture request'}})); return;
   }
   res.writeHead(200, {'content-type':'application/json'});
@@ -62,7 +67,10 @@ async function run() {
   await once(server, 'listening');
   const stripe = new Stripe('sk_test_fixture', { host:'127.0.0.1', port:server.address().port, protocol:'http', maxNetworkRetries:0 });
   let billingOwner = org;
-  const service = new StripeService({getSubscription:async () => localSub}, {getOrgById:async () => org, getHostedBillingOwner:async () => billingOwner},
+  const service = new StripeService({
+    getSubscription:async () => localSub,
+    updateCancelAt: async (id, time) => assert.deepEqual([id, time], [org.id, 1760000000]),
+  }, {getOrgById:async () => org, getHostedBillingOwner:async () => billingOwner},
     {getUserById:async () => ({email:'buyer@example.invalid'})});
   Object.defineProperty(service, 'stripe', {value:stripe});
   service.forOperation = async () => service;
@@ -115,6 +123,9 @@ async function run() {
   billingOwner = {id:'fixture-other-owner'};
   calls.length=0;
   await assert.rejects(service.getInvoices(org.id), /ownership changed/);
+  await assert.rejects(service.subscribe(...args(standard)), /ownership changed/);
+  await assert.rejects(service.setToCancel(org.id, true), /ownership changed/);
+  await assert.rejects(service.finishTrial(org), /ownership changed/);
   assert.equal(calls.length,0);
   billingOwner=org;
   account = 'acct_fixture';
@@ -138,12 +149,53 @@ async function run() {
     assert.equal(returned.searchParams.has('trialStart'),embedded);
     if (!embedded) assert.equal(new URL(form.get('cancel_url')).search,'?cancel=true&plan=STANDARD&period=MONTHLY');
   }
+  localSub = {subscriptionTier:'STANDARD', provider:'stripe', isLifetime:false, identifier:'tracked-fixture'};
+  const managed = {
+    id:'sub_fixture', customer:'cus_fixture', status:'active',
+    metadata:{service:'gitroom', uniqueId:localSub.identifier},
+    items:{data:[{id:'si_fixture', current_period_end:1760000000}], has_more:false},
+  };
+  const otherProduct = {
+    ...managed, id:'sub_unrelated', metadata:{service:'other', uniqueId:localSub.identifier},
+    items:{data:[{id:'si_unrelated', current_period_end:1780000000}], has_more:false},
+  };
+  subscriptionPages = new Map([
+    [null, {...list([otherProduct]), has_more:true}],
+    [otherProduct.id, list([managed])],
+  ]);
   assert.equal((await service.prorate(org.id, team)).price,40);
   assert.equal(calls.find(c=>c.route==='POST /v1/invoices/create_preview').form.get('subscription_details[items][0][price]'),'price_team_yearly');
-  localSub = {subscriptionTier:'STANDARD'};
-  subscriptions = [{id:'sub_fixture', customer:'cus_fixture', status:'active',metadata:{service:'gitroom'},items:{data:[{id:'si_fixture'}]}}];
+  assert.equal(calls.find(c=>c.route==='POST /v1/invoices/create_preview').form.get('subscription'),managed.id);
   await service.subscribe(...args(team));
   assert.equal(calls.find(c=>c.route==='POST /v1/subscriptions/sub_fixture').form.get('items[0][price]'),'price_team_yearly');
+  assert.deepEqual(await service.getRenewalDate(org.id), {renewsAt:1760000000, trialing:false});
+  calls.length = 0;
+  assert.equal((await service.setToCancel(org.id, true)).cancel_at.getTime(),1760000000000);
+  assert.equal(calls.find(c=>c.route==='POST /v1/subscriptions/sub_fixture').form.get('cancel_at_period_end'),'true');
+  subscriptionPages.set(otherProduct.id, list([{...managed, status:'trialing'}]));
+  calls.length = 0;
+  await service.finishTrial(org);
+  assert.equal(calls.find(c=>c.route==='POST /v1/subscriptions/sub_fixture').form.get('trial_end'),'now');
+
+  for (const conflicting of [
+    [],
+    [{...managed, customer:'cus_other'}],
+    [{...managed, metadata:{service:'gitroom', uniqueId:'other-checkout'}}],
+    [managed, {...managed, id:'sub_second'}],
+  ]) {
+    subscriptionPages.set(otherProduct.id, list(conflicting));
+    calls.length = 0;
+    await assert.rejects(service.prorate(org.id, team), /preview is unavailable/);
+    await assert.rejects(service.setToCancel(org.id, true), /No active subscription/);
+    await assert.rejects(service.finishTrial(org), /Subscription is unavailable/);
+    assert.equal((await service.subscribe(...args(team))).portal,'https://example.invalid/portal');
+    assert.deepEqual(await service.getRenewalDate(org.id), {renewsAt:null, trialing:false});
+    assert.deepEqual(calls.filter(request => request.route.startsWith('POST')).map(request => request.route), [
+      'POST /v1/billing_portal/sessions',
+    ]);
+  }
+  subscriptionPages = undefined;
+  subscriptions = [managed];
   localSub = null;
   process.env.SUPDANCE_CONFIG_SETUP = 'true';
   prices = [];
@@ -154,7 +206,6 @@ async function run() {
   Object.assign(process.env, {
     SUPDANCE_CONFIG_SETUP:'false', STRIPE_SIGNING_KEY:'whsec_fixture', JWT_SECRET:'x'.repeat(48),
     DATABASE_URL:'postgresql://fixture@127.0.0.1/unused', NEXT_PUBLIC_BACKEND_URL:'https://localhost:25427/api',
-    SUPDANCE_TERMS_URL:'https://localhost:25427/terms', SUPDANCE_PRIVACY_URL:'https://localhost:25427/privacy',
     SUPDANCE_SOURCE_URL:'https://example.invalid/fixture', SUPDANCE_SUPPORT_EMAIL:'support@example.invalid',
     EMAIL_PROVIDER:'resend', EMAIL_FROM_ADDRESS:'sender@example.invalid', EMAIL_FROM_NAME:'Fixture',
     RESEND_API_KEY:'fixture', ENCRYPTION_PROVIDER:'local', ENCRYPTION_KEY:Buffer.alloc(32,1).toString('base64'),
@@ -169,7 +220,7 @@ async function run() {
   restarted.forOperation = async () => restarted;
   const open = await new RootController(restarted).channelAvailability();
   assert.deepEqual(open, {environment:'test',channels:['youtube'],acceptingCustomers:true});
-  console.log('Eight prices, merchant and mode binding, invalid catalog rejection, both checkout modes, preview, plan change existing portal and public sale gate verified against loopback Stripe HTTP.');
+  console.log('Verified catalog pricing, checkout, subscription ownership, plan changes, trial, cancellation and public sale gate against loopback Stripe HTTP.');
 }
 run().catch(err=>{ console.error(err.message); process.exitCode=1; }).finally(async()=>{
   ioRedis.disconnect();

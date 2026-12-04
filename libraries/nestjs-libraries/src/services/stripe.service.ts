@@ -3,7 +3,7 @@ import { checkStripeMerchant, inspectStripeCatalog } from './payment/supdance-st
 import Stripe from 'stripe';
 import { StripeWebhookInbox } from './payment/stripe-webhook-inbox.service';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
-import { Organization, User } from '@prisma/client';
+import { Organization, Subscription, User } from '@prisma/client';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
@@ -36,6 +36,7 @@ import {
   currentSaasStripeSubscriptions,
   hasSaasStripeSubscriptionToManage,
   loadSaasStripeSubscriptions,
+  manageableSaasStripeSubscriptions,
   reconcileSaasStripeCustomer,
   withSaasStripeCustomerLease,
 } from '@gitroom/nestjs-libraries/services/payment/supdance-stripe-reconciliation';
@@ -281,15 +282,33 @@ export class StripeService extends PaymentProviderAbstract {
     );
   }
 
-  private loadSupdanceStripeSubscriptions(customer: string) {
+  private loadSupdanceStripeSubscriptions(customer: string, expand?: string[]) {
     return loadSaasStripeSubscriptions((startingAfter) =>
       this.stripe.subscriptions.list({
         customer,
         status: 'all',
         limit: 100,
+        ...(expand ? { expand } : {}),
         ...(startingAfter ? { starting_after: startingAfter } : {}),
       })
     );
+  }
+
+  private async findHostedWorkspaceSubscription(
+    customer: string,
+    local: Pick<Subscription, 'isLifetime' | 'provider' | 'identifier'> | null,
+    expand?: string[]
+  ) {
+    if (!local?.identifier?.trim() || local.isLifetime || local.provider !== STRIPE_PROVIDER) return undefined;
+    const subscriptions = manageableSaasStripeSubscriptions(
+      customer,
+      await this.loadSupdanceStripeSubscriptions(customer, expand)
+    );
+    if (subscriptions.length !== 1) return undefined;
+    const [subscription] = subscriptions;
+    return (subscription.id === local.identifier || subscription.metadata.uniqueId === local.identifier)
+      ? subscription
+      : undefined;
   }
 
   async checkValidCard(
@@ -766,28 +785,32 @@ export class StripeService extends PaymentProviderAbstract {
   }
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
-    const org = await this._organizationService.getOrgById(organizationId);
+    const hosted = isSupdanceSaasEnabled();
     const findPrice = await this.getPlanPrice(body, true);
-    const customer = await this.createOrGetCustomer(org!);
+    const customer = hosted
+      ? await this.getCustomerByOrganizationId(organizationId)
+      : await this.createOrGetCustomer((await this._organizationService.getOrgById(organizationId))!);
+    if (!customer) throw new BadRequestException('Billing customer unavailable');
 
-    const currentUserSubscription = {
-      data: (
-        await this.stripe.subscriptions.list({
-          customer,
-          status: 'all',
-        })
-      ).data.filter((f) => f.status === 'active' || f.status === 'trialing'),
-    };
+    const subscription = hosted
+      ? await this.findHostedWorkspaceSubscription(customer, await this._subscriptionService.getSubscription(organizationId))
+      : (await this.stripe.subscriptions.list({ customer, status: 'all' })).data.find(
+        (item) => item.status === 'active' || item.status === 'trialing'
+      );
+    if (hosted && (!subscription || !['active', 'trialing'].includes(subscription.status) ||
+      subscription.items.has_more || subscription.items.data.length !== 1)) {
+      throw new BadRequestException('Subscription preview is unavailable');
+    }
 
     try {
       const price = await this.stripe.invoices.createPreview({
         customer,
-        subscription: currentUserSubscription?.data?.[0]?.id,
+        subscription: subscription?.id,
         subscription_details: {
           proration_behavior: 'always_invoice',
           items: [
             {
-              id: currentUserSubscription?.data?.[0]?.items?.data?.[0]?.id,
+              id: subscription?.items?.data?.[0]?.id,
               price: findPrice?.id!,
               quantity: 1,
             },
@@ -835,10 +858,23 @@ export class StripeService extends PaymentProviderAbstract {
   }
 
   async setToCancel(organizationId: string, cancel?: boolean) {
+    if (isSupdanceSaasEnabled()) {
+      return withSaasStripeCustomerLease(ioRedis, organizationId,
+        (assertLease) => this.setStripeCancellation(organizationId, cancel, assertLease), 'checkout');
+    }
+    return this.setStripeCancellation(organizationId, cancel);
+  }
+
+  private async setStripeCancellation(organizationId: string, cancel?: boolean, assertLease?: () => Promise<void>) {
     const id = makeId(10);
-    const org = await this._organizationService.getOrgById(organizationId);
-    const customer = await this.createOrGetCustomer(org!);
-    const subscriptions = await this.getLiveSubscriptions(customer);
+    const customer = assertLease
+      ? await this.getCustomerByOrganizationId(organizationId)
+      : await this.createOrGetCustomer((await this._organizationService.getOrgById(organizationId))!);
+    if (!customer) throw new BadRequestException('Billing customer unavailable');
+    const subscriptions = assertLease
+      ? [await this.findHostedWorkspaceSubscription(customer, await this._subscriptionService.getSubscription(organizationId), ['data.latest_invoice'])]
+        .filter((s): s is Stripe.Subscription => !!s && s.status !== 'incomplete')
+      : await this.getLiveSubscriptions(customer);
 
     const sub = subscriptions[0];
 
@@ -857,12 +893,14 @@ export class StripeService extends PaymentProviderAbstract {
       }
       let cancel_at: number | null = null;
       for (const s of subscriptions) {
+        await assertLease?.();
         const updated = await this.stripe.subscriptions.update(s.id, {
           cancel_at_period_end: false,
           metadata: { service: 'gitroom', id },
         });
         cancel_at = cancel_at || updated.cancel_at;
       }
+      await assertLease?.();
       await this._subscriptionService.updateCancelAt(organizationId, cancel_at);
 
       return {
@@ -885,9 +923,12 @@ export class StripeService extends PaymentProviderAbstract {
     if (hasFailedPayment) {
       // Payment already failed — cancel immediately and delete subscription
       for (const s of subscriptions) {
+        await assertLease?.();
         await this.stripe.subscriptions.cancel(s.id);
       }
-      await this.voidUnpaidInvoices(customer);
+      await assertLease?.();
+      await this.voidUnpaidInvoices(customer, assertLease ? sub.id : undefined);
+      await assertLease?.();
       await this._subscriptionService.deleteSubscription(
         customer,
         STRIPE_PROVIDER
@@ -902,6 +943,7 @@ export class StripeService extends PaymentProviderAbstract {
     // Payment succeeded — cancel at end of billing period
     let cancel_at: number | null = null;
     for (const s of subscriptions) {
+      await assertLease?.();
       const updated = await this.stripe.subscriptions.update(s.id, {
         cancel_at_period_end: true,
         metadata: { service: 'gitroom', id },
@@ -910,6 +952,7 @@ export class StripeService extends PaymentProviderAbstract {
         cancel_at = updated.cancel_at;
       }
     }
+    await assertLease?.();
     await this._subscriptionService.updateCancelAt(organizationId, cancel_at);
 
     return {
@@ -1152,7 +1195,10 @@ export class StripeService extends PaymentProviderAbstract {
 
   async getRenewalDate(organizationId: string) {
     const customer = await this.getCustomerByOrganizationId(organizationId);
-    const [sub] = await this.getLiveSubscriptions(customer);
+    const sub = isSupdanceSaasEnabled() && customer
+      ? await this.findHostedWorkspaceSubscription(customer, await this._subscriptionService.getSubscription(organizationId))
+      : (await this.getLiveSubscriptions(customer))[0];
+    if (sub?.status === 'incomplete') return { renewsAt: null, trialing: false };
     const trialing = sub?.status === 'trialing';
     return {
       renewsAt:
@@ -1207,29 +1253,46 @@ export class StripeService extends PaymentProviderAbstract {
   }
 
   async finishTrial(organization: Organization) {
+    if (isSupdanceSaasEnabled()) {
+      return withSaasStripeCustomerLease(ioRedis, organization.id, async (assertLease) => {
+        const customer = await this.getCustomerByOrganizationId(organization.id);
+        const subscription = customer && await this.findHostedWorkspaceSubscription(
+          customer, await this._subscriptionService.getSubscription(organization.id)
+        );
+        if (!subscription || !['active', 'trialing'].includes(subscription.status)) {
+          throw new BadRequestException('Subscription is unavailable');
+        }
+        return this.finishStripeTrial(subscription, assertLease);
+      }, 'checkout');
+    }
     const list = (
       await this.stripe.subscriptions.list({
         customer: organization.paymentId,
       })
     ).data;
 
-    const trialing = list.find((f) => f.status === 'trialing');
-    if (!trialing) {
-      const subscription = await this.stripe.subscriptions.retrieve(list[0].id, {
+    return this.finishStripeTrial(list.find((f) => f.status === 'trialing') || list[0]);
+  }
+
+  private async finishStripeTrial(target: Stripe.Subscription, assertLease?: () => Promise<void>) {
+    if (target.status !== 'trialing') {
+      const subscription = await this.stripe.subscriptions.retrieve(target.id, {
         expand: ['latest_invoice'],
       });
       const invoice = subscription.latest_invoice as Stripe.Invoice | null;
       if (invoice?.status === 'open' && invoice.id) {
+        await assertLease?.();
         await this.stripe.invoices.pay(invoice.id).catch(() => {});
       }
-      return this.getRequiredActionFromSubscription(list[0].id);
+      return this.getRequiredActionFromSubscription(target.id);
     }
 
-    await this.stripe.subscriptions.update(trialing.id, {
+    await assertLease?.();
+    await this.stripe.subscriptions.update(target.id, {
       trial_end: 'now',
     });
 
-    return this.getRequiredActionFromSubscription(trialing.id);
+    return this.getRequiredActionFromSubscription(target.id);
   }
 
   private async getRequiredActionFromSubscription(subscriptionId: string) {
@@ -1440,10 +1503,11 @@ export class StripeService extends PaymentProviderAbstract {
     const id = makeId(10);
     const org = await this._organizationService.getOrgById(organizationId);
     if (!org!.paymentId) this.assertSupdanceNewSubscriptionAvailable();
-    // Validate the merchant before sending a new customer's details to Stripe.
-    if (org!.paymentId) await this.assertHostedMerchant();
     const initialPrice = isSupdanceSaasEnabled() && !org!.paymentId ? await this.getPlanPrice(body) : undefined;
-    const customer = await this.createOrGetCustomer(org!);
+    const customer = assertLease && org!.paymentId
+      ? await this.getCustomerByOrganizationId(organizationId)
+      : await this.createOrGetCustomer(org!);
+    if (!customer) throw new BadRequestException('Billing customer unavailable');
     if (isSupdanceSaasEnabled()) {
       if (
         hasSaasStripeSubscriptionToManage(
@@ -1510,10 +1574,11 @@ export class StripeService extends PaymentProviderAbstract {
     const id = makeId(10);
     const org = await this._organizationService.getOrgById(organizationId);
     if (!org!.paymentId) this.assertSupdanceNewSubscriptionAvailable();
-    // Validate the merchant before sending a new customer's details to Stripe.
-    if (org!.paymentId) await this.assertHostedMerchant();
     const initialPrice = isSupdanceSaasEnabled() && !org!.paymentId ? await this.getPlanPrice(body) : undefined;
-    const customer = await this.createOrGetCustomer(org!);
+    const customer = assertLease && org!.paymentId
+      ? await this.getCustomerByOrganizationId(organizationId)
+      : await this.createOrGetCustomer(org!);
+    if (!customer) throw new BadRequestException('Billing customer unavailable');
     const getCurrentSubscriptions =
       await this._subscriptionService.getSubscription(organizationId);
 
@@ -1562,17 +1627,19 @@ export class StripeService extends PaymentProviderAbstract {
       return createCheckout();
     }
 
-    const currentUserSubscription = {
-      data: (
-        await this.stripe.subscriptions.list({
-          customer,
-          status: 'all',
-        })
-      ).data.filter((f) => f.status === 'active' || f.status === 'trialing'),
-    };
+    const subscription = assertLease
+      ? await this.findHostedWorkspaceSubscription(customer, getCurrentSubscriptions)
+      : (await this.stripe.subscriptions.list({ customer, status: 'all' })).data.find(
+        (item) => item.status === 'active' || item.status === 'trialing'
+      );
+    if (assertLease && (!subscription || !['active', 'trialing'].includes(subscription.status) ||
+      subscription.items.has_more || subscription.items.data.length !== 1)) {
+      return { portal: (await this.createBillingPortalLink(customer)).url };
+    }
 
+    await assertLease?.();
     try {
-      await this.stripe.subscriptions.update(currentUserSubscription.data[0].id, {
+      await this.stripe.subscriptions.update(subscription!.id, {
         cancel_at_period_end: false,
         metadata: {
           service: 'gitroom',
@@ -1584,7 +1651,7 @@ export class StripeService extends PaymentProviderAbstract {
         proration_behavior: 'always_invoice',
         items: [
           {
-            id: currentUserSubscription.data[0].items.data[0].id,
+            id: subscription!.items.data[0].id,
             price: findPrice!.id,
             quantity: 1,
           },
@@ -1592,7 +1659,7 @@ export class StripeService extends PaymentProviderAbstract {
       });
 
       const action = await this.getRequiredActionFromSubscription(
-        currentUserSubscription.data[0].id
+        subscription!.id
       );
       if (action.requiresAction) {
         return { id, ...action };
@@ -1834,7 +1901,7 @@ export class StripeService extends PaymentProviderAbstract {
   // Unpaid invoices of cancelled subscriptions stay payable, void them so
   // they can't be paid for a period that is no longer provided.
   // Never throws, a failure on one invoice does not stop the others.
-  private async voidUnpaidInvoices(customer?: string | null) {
+  private async voidUnpaidInvoices(customer?: string | null, subscriptionId?: string) {
     try {
       if (!customer || !customer.startsWith('cus_')) {
         return;
@@ -1847,7 +1914,7 @@ export class StripeService extends PaymentProviderAbstract {
           limit: 100,
         })
       ).data
-        .filter((f) => f.metadata?.service === 'gitroom')
+        .filter((f) => f.metadata?.service === 'gitroom' && (!subscriptionId || f.id === subscriptionId))
         .map((f) => f.id);
       if (!cancelled.length) {
         return;

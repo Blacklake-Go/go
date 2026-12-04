@@ -39,7 +39,14 @@ export function hasSaasStripeSubscriptionToManage(
   customerId: string,
   subscriptions: SaasStripeSubscription[]
 ) {
-  return subscriptions.some(
+  return manageableSaasStripeSubscriptions(customerId, subscriptions).length > 0;
+}
+
+export function manageableSaasStripeSubscriptions<T extends SaasStripeSubscription>(
+  customerId: string,
+  subscriptions: T[]
+): T[] {
+  return subscriptions.filter(
     (subscription) =>
       belongsToSaasCustomer(customerId, subscription) &&
       !['canceled', 'incomplete_expired'].includes(subscription.status)
