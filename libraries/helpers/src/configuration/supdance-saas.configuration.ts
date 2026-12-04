@@ -123,6 +123,10 @@ export function getHostedYouTubePolicy(env: SupdanceSaasEnvironment = process.en
   }
 }
 
+export function canMaintainHostedYouTubeAuthorizations(env: SupdanceSaasEnvironment = process.env) {
+  return isSupdanceSaasEnabled(env) && (!isSupdanceOperatorSetup(env) || !!getHostedYouTubePolicy(env));
+}
+
 export function hasCredentialSet(
   provider: string,
   env: SupdanceSaasEnvironment

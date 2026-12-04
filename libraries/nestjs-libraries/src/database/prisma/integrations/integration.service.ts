@@ -17,6 +17,7 @@ import dayjs from 'dayjs';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import {
+  canMaintainHostedYouTubeAuthorizations,
   getHostedYouTubePolicy,
   isSupdanceSaasEnabled,
   requiresSubscriptionLimits,
@@ -476,7 +477,7 @@ export class IntegrationService {
   }
 
   async auditHostedYouTubeAuthorizations(afterId?: string) {
-    if (!isSupdanceSaasEnabled()) return { failed: 0 };
+    if (!canMaintainHostedYouTubeAuthorizations()) return { failed: 0 };
 
     const batch = await this._integrationRepository.findYouTubeAuthorizationBatch(afterId);
     let failed = 0;

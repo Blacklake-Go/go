@@ -9,7 +9,7 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { TemporalService } from 'nestjs-temporal-core';
 import { timer } from '@gitroom/helpers/utils/timer';
-import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { canMaintainHostedYouTubeAuthorizations } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { YouTubeRefreshTokenUnusable } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
 
 @Injectable()
@@ -56,7 +56,7 @@ export class RefreshIntegrationService {
       refreshed = await provider.refreshToken(channel.refreshToken);
     } catch (error) {
       const purge = channel.providerIdentifier === 'youtube' &&
-        isSupdanceSaasEnabled() && error instanceof YouTubeRefreshTokenUnusable;
+        canMaintainHostedYouTubeAuthorizations() && error instanceof YouTubeRefreshTokenUnusable;
       if (auditYouTubeAuthorization && !purge) throw error;
       return this.retryOrFlag(snapshot, provider, error, cause, purge);
     }

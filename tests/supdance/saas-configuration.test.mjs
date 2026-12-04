@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   assertSupdanceSaasConfiguration,
+  canMaintainHostedYouTubeAuthorizations,
   requiresSubscriptionLimits,
   getSupdanceManagedProviders,
   getSupdanceSaasConfigurationIssues,
@@ -44,6 +45,15 @@ test('upstream self-hosted behavior remains opt-in and unchanged', () => {
   assert.doesNotThrow(() =>
     assertSupdanceSaasConfiguration({ SUPDANCE_SAAS_MODE: 'false' })
   );
+});
+
+test('YouTube maintenance waits for policies during operator setup', () => {
+  const operator = { ...configured(), SUPDANCE_CONFIG_SETUP: 'true', DISABLE_REGISTRATION: 'true' };
+  const withoutPolicy = { ...operator, SUPDANCE_PRIVACY_URL: '' };
+  assert.equal(canMaintainHostedYouTubeAuthorizations(operator), true);
+  assert.equal(canMaintainHostedYouTubeAuthorizations(withoutPolicy), false);
+  assert.equal(canMaintainHostedYouTubeAuthorizations({ ...withoutPolicy, SUPDANCE_CONFIG_SETUP: 'false' }), true);
+  assert.equal(canMaintainHostedYouTubeAuthorizations({ ...operator, SUPDANCE_SAAS_MODE: 'false' }), false);
 });
 
 test('YouTube is offered only with a configured hosted policy revision and safe policy links', () => {
