@@ -17,6 +17,8 @@ jobs:
     if: github.repository == 'Blacklake-Go/go'
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
     env:
       IMAGE: ghcr.io/blacklake-go/go:sha-${{ github.sha }}
     steps:
@@ -50,10 +52,74 @@ jobs:
           password: ${{ github.token }}
 
       - name: Publish by commit and record digest
+        id: publish
         run: |
           docker push "$IMAGE"
           digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
           manifest=$(docker buildx imagetools inspect --raw "$digest")
           size=$(jq -er '[.layers[].size] | add' <<< "$manifest")
+          printf 'image=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf '%s\nCompressed registry layers (bytes): %s\n' "$digest" "$size"
           printf 'Production candidate `%s`\n\nCompressed registry layers (bytes): %s\n' "$digest" "$size" >> "$GITHUB_STEP_SUMMARY"
+
+  reuse-dependencies:
+    name: Build image with existing dependency layers
+    needs: build-container
+    if: github.repository == 'Blacklake-Go/go'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: ghcr.io/blacklake-go/go:sha-${{ github.sha }}-reuse
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check compatibility with the existing base image
+        id: compatibility
+        run: |
+          expected=8a6dcf455eddeddad19fa83ee6c698a4b4cac00d172edaaa2a442f30a6e844c7
+          if printf '%s  pnpm-lock.yaml\n' "$expected" | sha256sum --check --status; then
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The release installs a different dependency tree. Use the full image." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.compatibility.outputs.reuse == 'true'
+
+      - name: Assemble the image on the pinned dependency base
+        if: steps.compatibility.outputs.reuse == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: var/docker/Dockerfile.reuse
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          build-args: |
+            RELEASE_IMAGE=${{ needs.build-container.outputs.image }}
+            NEXT_PUBLIC_VERSION=${{ github.sha }}
+
+      - name: Smoke test the image with existing dependencies
+        if: steps.compatibility.outputs.reuse == 'true'
+        run: bash var/docker/smoke-release.sh "$IMAGE"
+
+      - name: Sign in to the Supdance Go registry
+        if: steps.compatibility.outputs.reuse == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish the image with existing dependencies
+        if: steps.compatibility.outputs.reuse == 'true'
+        run: |
+          docker push "$IMAGE"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          printf 'Candidate with existing layers `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$digest"
