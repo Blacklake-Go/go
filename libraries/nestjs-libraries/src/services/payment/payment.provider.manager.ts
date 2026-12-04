@@ -1,3 +1,5 @@
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { STRIPE_PROVIDER } from './payment.providers';
 import { HttpException, Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import {
@@ -34,6 +36,7 @@ export class PaymentProviderManager {
 
   // First registered provider of a platform is the one new subscriptions use
   getDefaultProvider(platform: PaymentPlatform) {
+    if (platform === 'web' && isSupdanceSaasEnabled()) return { name: STRIPE_PROVIDER, provider: this.getProvider(STRIPE_PROVIDER) };
     const found = this.getProviders().find(
       (p) => p.provider.platform === platform
     );

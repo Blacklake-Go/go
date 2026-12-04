@@ -14,6 +14,7 @@ import { NewsletterService } from '@gitroom/nestjs-libraries/newsletter/newslett
 import { AttributionService } from '@gitroom/nestjs-libraries/services/attribution/attribution.service';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
+import { isSupdanceOperatorSetup } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 
 @Injectable()
 export class AuthService {
@@ -25,6 +26,7 @@ export class AuthService {
     private _attributionService: AttributionService
   ) {}
   async canRegister(provider: string) {
+    if (isSupdanceOperatorSetup()) return false;
     if (
       process.env.DISABLE_REGISTRATION !== 'true' ||
       provider === Provider.GENERIC

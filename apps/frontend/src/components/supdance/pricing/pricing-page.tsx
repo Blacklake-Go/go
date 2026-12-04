@@ -1,6 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { usePublicAvailability } from '../marketing/use-public-availability';
+import type { SupdancePublicConfig } from '@gitroom/frontend/server/supdance-public-config';
 import type { PricingInnerInterface } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
 import {
   supdanceBillingPath,
@@ -20,7 +22,7 @@ export interface SupdancePricingPlan extends PricingInnerInterface {
   description: string;
 }
 
-export interface SupdancePricingProps {
+export interface SupdancePricingProps extends Pick<SupdancePublicConfig, 'salesPolicy' | 'reason'> {
   plans: SupdancePricingPlan[];
   initialPeriod: SupdanceBillingPeriod;
   channels: string[];
@@ -455,9 +457,16 @@ const faqs = [
 ];
 
 export function SupdancePricingPage(props: SupdancePricingProps) {
+  const { channels, acceptingCustomers, reason } = usePublicAvailability(props);
   const [period, setPeriod] = useState<SupdanceBillingPeriod>(
     props.initialPeriod
   );
+  useEffect(() => {
+    const restore = () => setPeriod(new URLSearchParams(window.location.search).get('period') === 'YEARLY' ? 'YEARLY' : 'MONTHLY');
+    restore();
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
   const changePeriod = (next: SupdanceBillingPeriod) => {
     setPeriod(next);
     const url = new URL(window.location.href);
@@ -474,7 +483,7 @@ export function SupdancePricingPage(props: SupdancePricingProps) {
       </a>
       <SupdanceMarketingHeader
         active="pricing"
-        acceptingCustomers={props.acceptingCustomers}
+        acceptingCustomers={acceptingCustomers}
         supportEmail={props.supportEmail}
       />
       <main>
@@ -536,7 +545,7 @@ export function SupdancePricingPage(props: SupdancePricingProps) {
               plan={plan}
               period={period}
               capabilities={props.capabilities}
-              acceptingCustomers={props.acceptingCustomers}
+              acceptingCustomers={acceptingCustomers}
               supportEmail={props.supportEmail}
             />
           ))}
@@ -547,16 +556,16 @@ export function SupdancePricingPage(props: SupdancePricingProps) {
             7 天试用。
           </p>
           <p>
-            {props.channels.length
-              ? `当前开放渠道：${props.channels.join('、')}。`
+            {channels.length
+              ? `当前开放渠道：${channels.join('、')}。`
               : '社交渠道正在准备开放，开通前请联系我们确认可用平台。'}{' '}
             发布数量、内容类型和数据指标受平台权限与配额限制。
           </p>
-          {!props.acceptingCustomers && (
+          {!acceptingCustomers && (
             <p className={styles.availability} role="status">
-              {props.supportEmail
-                ? '当前暂未开放在线订阅，可通过邮件咨询开通。'
-                : '当前暂未开放在线订阅，服务准备完成后即可开通。'}
+              当前暂未开放在线订阅。{reason === 'unavailable' ? '暂时无法核实开售状态，请稍后刷新。' :
+                reason === 'no_channels' ? '尚无开放渠道。' : '付款通道暂未开放。'}
+              {props.supportEmail && '可通过邮件咨询开通。'}
             </p>
           )}
         </div>
@@ -599,12 +608,12 @@ export function SupdancePricingPage(props: SupdancePricingProps) {
             </h2>
             <p>把时间留给内容，把排程交给 SupDance GO。</p>
           </div>
-          {props.acceptingCustomers || contactHref ? (
+          {acceptingCustomers || contactHref ? (
             <a
               className={styles.closingCta}
-              href={props.acceptingCustomers ? '/auth' : contactHref}
+              href={acceptingCustomers ? '/auth' : contactHref}
             >
-              {props.acceptingCustomers ? '开始使用' : '联系开通'}
+              {acceptingCustomers ? '开始使用' : '联系开通'}
               <Arrow />
             </a>
           ) : (

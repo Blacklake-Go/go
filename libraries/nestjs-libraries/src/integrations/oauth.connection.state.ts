@@ -23,6 +23,7 @@ type ConnectionState = {
   onboarding?: boolean;
   returnURL?: string;
   webhookUrl?: string;
+  hostedConsentId?: string;
 };
 
 type PageSelection = {

@@ -3,11 +3,11 @@ const { randomBytes } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 const target = new URL(process.env.DATABASE_URL);
 assert.equal(target.hostname, '127.0.0.1');
-assert.equal(target.pathname, '/postiz_idempotency_fixture');
+assert.match(target.pathname, /^\/postiz_idempotency_fixture(?:_[a-z0-9]+)?$/);
 process.env.ENCRYPTION_PROVIDER = 'local';
 process.env.ENCRYPTION_KEY = randomBytes(32).toString('base64');
 
-const base = '/app/apps/backend/dist/libraries/nestjs-libraries/src/';
+const base = require('node:path').resolve(__dirname, '../dist/libraries/nestjs-libraries/src') + '/';
 const { EncryptionService } = require(base + 'services/encryption.service');
 const { IntegrationRepository } = require(base + 'database/prisma/integrations/integration.repository');
 const { IntegrationService } = require(base + 'database/prisma/integrations/integration.service');
@@ -110,14 +110,17 @@ async function run() {
   const raceId='parallel-refresh';
   await insert(raceId);
   const race=await load(raceId);
-  const one=deferred(), two=deferred(), both=deferred();
+  const one=deferred(), two=deferred(), firstStarted=deferred(), both=deferred();
   let started=0;
   const refresh=refreshVia('youtube',() => {
     started++;
+    if (started===1) firstStarted.resolve();
     if (started===2) both.resolve();
     return started===1 ? one.promise : two.promise;
   });
-  const a=refresh.refresh(race), b=refresh.refresh(race);
+  const a=refresh.refresh(race);
+  await firstStarted.promise;
+  const b=refresh.refresh(race);
   await both.promise;
   one.resolve(fresh('winner'));
   assert.equal((await a).accessToken,'winner');
@@ -179,4 +182,7 @@ async function run() {
 
   console.log('Encrypted CAS, mixed legacy tokens, same-root reauthorization, concurrent refresh, stale disconnect, migration, page selection, TikTok identity and shared peers verified');
 }
-run().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>db.$disconnect());
+run().catch(error=>{console.error(error);process.exitCode=1}).finally(async () => {
+  require(base + 'redis/redis.service').ioRedis.disconnect?.();
+  await db.$disconnect();
+});

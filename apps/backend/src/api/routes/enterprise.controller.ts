@@ -6,6 +6,7 @@ import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/o
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { registerOAuthState } from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 
 @ApiTags('Enterprise')
@@ -100,6 +101,13 @@ export class EnterpriseController {
         load.provider
       );
 
+      if (isSupdanceSaasEnabled() && integrationProvider.identifier === 'youtube') {
+        const { url } = await this._integrationService.createConnectLink(
+          org.id, 'youtube', load.redirectUrl, { refresh: load.refreshId, webhookUrl: load.webhookUrl }
+        );
+        return url;
+      }
+
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl();
 
@@ -139,17 +147,11 @@ export class EnterpriseController {
         return { success: false };
       }
 
-      const isTherePosts = await this._integrationService.getPostsForChannel(
+      await this._integrationService.deleteChannel(
         org.id,
-        load.id
+        load.id,
+        (group) => this._postsService.deletePost(org.id, group)
       );
-      if (isTherePosts.length) {
-        for (const post of isTherePosts) {
-          this._postsService.deletePost(org.id, post.group).catch(() => {});
-        }
-      }
-
-      await this._integrationService.deleteChannel(org.id, load.id);
       return { success: true };
     } catch (err) {
       return { success: false };

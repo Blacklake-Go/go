@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AuthTokenDetails,
   PendingCheckResponse,
@@ -130,6 +131,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('linkedin');
     const {
       access_token: accessToken,
       refresh_token: refreshToken,
@@ -143,8 +145,8 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         body: new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token,
-          client_id: process.env.LINKEDIN_CLIENT_ID!,
-          client_secret: process.env.LINKEDIN_CLIENT_SECRET!,
+          client_id: appCredentials.LINKEDIN_CLIENT_ID!,
+          client_secret: appCredentials.LINKEDIN_CLIENT_SECRET!,
         }),
       })
     ).json();
@@ -181,10 +183,11 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('linkedin', true);
     const state = makeSecureId(6);
     const codeVerifier = makeSecureId(30);
     const url = `https://www.linkedin.com/oauth/v2/authorization?response_type=code&client_id=${
-      process.env.LINKEDIN_CLIENT_ID
+      appCredentials.LINKEDIN_CLIENT_ID
     }&prompt=none&redirect_uri=${encodeURIComponent(
       `${process.env.FRONTEND_URL}/integrations/social/linkedin`
     )}&state=${state}&scope=${encodeURIComponent(this.scopes.join(' '))}`;
@@ -200,6 +203,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('linkedin');
     const body = new URLSearchParams();
     body.append('grant_type', 'authorization_code');
     body.append('code', params.code);
@@ -209,8 +213,8 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         params.refresh ? `?refresh=${params.refresh}` : ''
       }`
     );
-    body.append('client_id', process.env.LINKEDIN_CLIENT_ID!);
-    body.append('client_secret', process.env.LINKEDIN_CLIENT_SECRET!);
+    body.append('client_id', appCredentials.LINKEDIN_CLIENT_ID!);
+    body.append('client_secret', appCredentials.LINKEDIN_CLIENT_SECRET!);
 
     const {
       access_token: accessToken,

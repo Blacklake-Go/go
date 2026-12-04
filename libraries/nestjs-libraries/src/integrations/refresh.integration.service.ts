@@ -9,6 +9,8 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { TemporalService } from 'nestjs-temporal-core';
 import { timer } from '@gitroom/helpers/utils/timer';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { YouTubeRefreshTokenUnusable } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
 
 @Injectable()
 export class RefreshIntegrationService {
@@ -20,7 +22,8 @@ export class RefreshIntegrationService {
   ) {}
   async refresh(
     integration: Integration,
-    cause = ''
+    cause = '',
+    auditYouTubeAuthorization = false
   ): Promise<false | AuthTokenDetails> {
     const provider = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
@@ -33,7 +36,8 @@ export class RefreshIntegrationService {
       !provider.isPageId?.(integration.rootInternalId || '');
     const snapshot = await this._integrationService.readRefreshSnapshot(
       integration,
-      sharedLogin
+      sharedLogin,
+      auditYouTubeAuthorization
     );
 
     if (!snapshot || snapshot.channel.inBetweenSteps !== integration.inBetweenSteps) {
@@ -51,9 +55,13 @@ export class RefreshIntegrationService {
     try {
       refreshed = await provider.refreshToken(channel.refreshToken);
     } catch (error) {
-      return this.retryOrFlag(snapshot, provider, error, cause);
+      const purge = channel.providerIdentifier === 'youtube' &&
+        isSupdanceSaasEnabled() && error instanceof YouTubeRefreshTokenUnusable;
+      if (auditYouTubeAuthorization && !purge) throw error;
+      return this.retryOrFlag(snapshot, provider, error, cause, purge);
     }
     if (!refreshed?.accessToken) {
+      if (auditYouTubeAuthorization) throw new Error('Google returned no access token');
       return this.retryOrFlag(snapshot, provider, undefined, cause);
     }
 
@@ -156,7 +164,8 @@ export class RefreshIntegrationService {
     snapshot: IntegrationRefreshSnapshot,
     provider: SocialProvider,
     error: unknown,
-    cause: string
+    cause: string,
+    purge = false
   ): Promise<false | AuthTokenDetails> {
     // A provider can rotate the token before our other request has saved it.
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -167,6 +176,13 @@ export class RefreshIntegrationService {
       if (attempt < 2) {
         await timer(1000 * (attempt + 1));
       }
+    }
+
+    if (purge) {
+      if (await this._integrationService.purgeInvalidHostedYouTubeAuthorization(snapshot)) {
+        return false;
+      }
+      return this.findWinner(snapshot.channel);
     }
 
     if (await this.flagProblem(

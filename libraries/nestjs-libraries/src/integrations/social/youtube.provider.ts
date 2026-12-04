@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -28,11 +29,34 @@ import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/s
 import { setHeartbeatDetails } from '@gitroom/nestjs-libraries/temporal/temporal.heartbeat';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+import { BadGatewayException } from '@nestjs/common';
 
-const clientAndYoutube = () => {
+export class YouTubeRefreshTokenUnusable extends Error {
+  constructor() {
+    super('Google confirmed that the YouTube refresh token expired or was revoked');
+  }
+}
+
+function isUnusableYouTubeRefreshToken(error: unknown) {
+  const response = (error as {
+    response?: {
+      status?: number;
+      data?: { error?: string; error_description?: string; error_subtype?: string };
+    };
+  })?.response;
+  return (
+    response?.status === 400 &&
+    response.data?.error === 'invalid_grant' &&
+    !response.data.error_subtype &&
+    response.data.error_description === 'Token has been expired or revoked.'
+  );
+}
+
+const clientAndYoutube = async (connecting = false) => {
+  const credentials = await readChannelCredentials('youtube', connecting);
   const client = new google.auth.OAuth2({
-    clientId: process.env.YOUTUBE_CLIENT_ID,
-    clientSecret: process.env.YOUTUBE_CLIENT_SECRET,
+    clientId: credentials.YOUTUBE_CLIENT_ID,
+    clientSecret: credentials.YOUTUBE_CLIENT_SECRET,
     redirectUri: `${process.env.FRONTEND_URL}/integrations/social/youtube`,
   });
 
@@ -292,9 +316,18 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
-    const { client, oauth2 } = clientAndYoutube();
+    const { client, oauth2 } = await clientAndYoutube();
     client.setCredentials({ refresh_token });
-    const { credentials } = await client.refreshAccessToken();
+    let refresh;
+    try {
+      refresh = await client.refreshAccessToken();
+    } catch (error) {
+      if (isUnusableYouTubeRefreshToken(error)) {
+        throw new YouTubeRefreshTokenUnusable();
+      }
+      throw error;
+    }
+    const { credentials } = refresh;
     const user = oauth2(client);
     const expiryDate = new Date(credentials.expiry_date!);
     const unixTimestamp =
@@ -316,7 +349,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   async generateAuthUrl() {
     const state = makeSecureId(7);
-    const { client } = clientAndYoutube();
+    const { client } = await clientAndYoutube(true);
     return {
       url: client.generateAuthUrl({
         access_type: 'offline',
@@ -330,12 +363,32 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  async revokeAuthorization(token: string): Promise<void> {
+    try {
+      const response = await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        body: new URLSearchParams({ token }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (response.ok) return;
+
+      if (response.status === 400) {
+        const result = await response.json();
+        if (result?.error === 'invalid_token') return;
+      }
+    } catch {
+      // Keep credentials and provider response details out of request errors.
+    }
+    throw new BadGatewayException('Google could not confirm the revocation. Please try again.');
+  }
+
   async authenticate(params: {
     code: string;
     codeVerifier: string;
     refresh?: string;
   }) {
-    const { client, oauth2 } = clientAndYoutube();
+    const { client, oauth2 } = await clientAndYoutube();
     const { tokens } = await client.getToken(params.code);
     client.setCredentials(tokens);
     const { scopes } = await client.getTokenInfo(tokens.access_token!);
@@ -363,7 +416,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   @DashboardFunction()
   async pages(accessToken: string) {
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = await clientAndYoutube();
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
@@ -399,7 +452,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async fetchPageInformation(accessToken: string, data: { id: string }) {
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = await clientAndYoutube();
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
@@ -433,7 +486,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     requiredId: string,
     accessToken: string
   ): Promise<Omit<AuthTokenDetails, 'refreshToken' | 'expiresIn'>> {
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = await clientAndYoutube();
     client.setCredentials({ access_token: accessToken });
 
     // don't go through pages() here, it reports an empty list as an account
@@ -925,7 +978,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const releaseURL = `https://www.youtube.com/watch?v=${videoId}`;
 
     if (pendingData.thumbnail) {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = await clientAndYoutube();
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 
@@ -1049,7 +1102,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const endDate = end.format('YYYY-MM-DD');
       const startDate = end.subtract(date, 'day').format('YYYY-MM-DD');
 
-      const { client, youtubeAnalytics } = clientAndYoutube();
+      const { client, youtubeAnalytics } = await clientAndYoutube();
       client.setCredentials({ access_token: accessToken });
 
       const youtubeClient = youtubeAnalytics(client);
@@ -1141,7 +1194,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = await clientAndYoutube();
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 

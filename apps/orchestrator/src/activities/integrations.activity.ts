@@ -34,4 +34,9 @@ export class IntegrationsActivity {
   async encryptStoredTokens(afterId?: string) {
     return this._integrationService.encryptStoredTokens(afterId);
   }
+
+  @ActivityMethod()
+  auditHostedYouTubeAuthorizations(afterId?: string) {
+    return this._integrationService.auditHostedYouTubeAuthorizations(afterId);
+  }
 }

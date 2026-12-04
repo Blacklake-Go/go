@@ -64,7 +64,7 @@ function loadSource(filename) {
 const { proxy, config } = loadSource(
   path.join(root, 'apps/frontend/src/proxy.ts')
 );
-const { getSupdancePublicConfig } = loadSource(
+const { getSupdancePublicConfig, getWorkspaceStripeKey } = loadSource(
   path.join(root, 'apps/frontend/src/server/supdance-public-config.ts')
 );
 const { assertSupdanceSaasConfiguration, isSupdanceSaasEnabled } = loadSource(
@@ -118,8 +118,8 @@ test('homepage-only mode renders the anonymous root without requiring SaaS crede
   };
   assert.doesNotThrow(() => assertSupdanceSaasConfiguration(env));
   assert.equal(isSupdanceSaasEnabled(env), false);
-  assert.equal(getSupdancePublicConfig(env).acceptingCustomers, false);
-  assert.deepEqual(getSupdancePublicConfig(env).channels, []);
+  assert.equal((await getSupdancePublicConfig(env)).acceptingCustomers, false);
+  assert.deepEqual((await getSupdancePublicConfig(env)).channels, []);
   await withEnvironment(env, async () => {
     const req = request('/?utm_source=campaign', { 'Accept-Language': 'fr' });
     const response = await proxy(req);
@@ -264,6 +264,8 @@ test('SaaS billing still validates selection and pins the login return origin', 
       for (const [query, expected] of [
         ['plan=TEAM&period=YEARLY', '/billing?plan=TEAM&period=YEARLY'],
         ['plan=FREE&period=INVALID', '/billing'],
+        ['view=history', '/billing?view=history'],
+        ['cancel=true&plan=TEAM&period=YEARLY', '/billing?cancel=true&plan=TEAM&period=YEARLY'],
       ]) {
         const response = await proxy(
           request(`/billing?${query}&returnUrl=https://evil.example`)
@@ -295,4 +297,61 @@ test('the existing matcher includes page boundaries and excludes API and static 
       url
     );
   }
+});
+
+test('stored channels come from the matching API environment and close on outage', async (t) => {
+  const env = { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_CONFIG_ENVIRONMENT: 'test',
+    BACKEND_INTERNAL_URL: 'http://127.0.0.1:3000' };
+  let state = { environment: 'test', channels: ['youtube'], acceptingCustomers: true };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.href, 'http://127.0.0.1:3000/public/channel-availability');
+    assert.equal(options.cache, 'no-store');
+    if (!state) throw new Error('fixture outage');
+    return Response.json(state);
+  });
+  const result = await getSupdancePublicConfig(env);
+  assert.deepEqual(result.channels, ['YouTube']);
+  assert.equal(result.acceptingCustomers, true);
+  assert.equal((await getSupdancePublicConfig({ ...env, SUPDANCE_CONFIG_SETUP: 'true' })).acceptingCustomers, false);
+  for (const unavailable of [{ ...state, environment: 'live' }, { ...state, channels: ['constructor'] }, null]) {
+    state = unavailable;
+    const closed = await getSupdancePublicConfig(env);
+    assert.equal(closed.acceptingCustomers, false);
+    assert.deepEqual(closed.channels, []);
+  }
+});
+
+test('workspace uses the active publishable key from its own stored environment', async t => {
+  const env = { SUPDANCE_SAAS_MODE: 'true', SUPDANCE_CONFIG_ENVIRONMENT: 'test',
+    STRIPE_PUBLISHABLE_KEY: 'pk_test_retired', BACKEND_INTERNAL_URL: 'http://127.0.0.1:3000' };
+  let result = { environment: 'test', publishableKey: 'pk_test_active' };
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url.href, 'http://127.0.0.1:3000/public/payment-config');
+    return Response.json(result);
+  });
+  assert.equal(await getWorkspaceStripeKey(env), 'pk_test_active');
+  for (const bad of [{ environment:'live', publishableKey:'pk_live_wrong' },
+    { environment:'test', publishableKey:'sk_test_shouldNeverReachBrowser' }, { environment:'test', publishableKey:null }]) {
+    result = bad;
+    assert.equal(await getWorkspaceStripeKey(env), '');
+  }
+});
+
+test('expired checkout session resumes its read-only reference after login', async () => {
+  await withEnvironment({SUPDANCE_SAAS_MODE:'true'}, async () => {
+    const response = await proxy(request('/launches?check=fixture_8&trialStart=true&onboarding=true&ignored=1'));
+    const login = new URL(response.headers.get('location'));
+    assert.equal(login.pathname,'/auth');
+    assert.equal(login.searchParams.get('returnUrl'),origin+'/launches?check=fixture_8&trialStart=true&onboarding=true');
+  });
+});
+
+test('versioned public HTML starts closed even when the current merchant is open',async t=>{
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return Response.json({environment:'test',channels:['youtube'],acceptingCustomers:true})});
+  const result=await getSupdancePublicConfig({SUPDANCE_SAAS_MODE:'true',SUPDANCE_CONFIG_ENVIRONMENT:'test',SUPDANCE_PUBLIC_ASSET_PREFIX:'/go-public/r1'});
+  assert.deepEqual(result.salesPolicy,{environment:'test',setupClosed:false});
+  assert.equal(result.acceptingCustomers,false);
+  assert.deepEqual(result.channels,[]);
+  assert.equal(calls,0);
 });

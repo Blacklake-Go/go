@@ -30,6 +30,7 @@ async function seed(db, encryption) {
         email,
         password: AuthService.hashPassword(password),
         providerName: 'LOCAL',
+        isSuperAdmin: true,
         timezone: 0,
         organizations: { create: { organizationId, role: 'SUPERADMIN' } },
       },
@@ -83,12 +84,32 @@ async function verify(db, encryption) {
   assert.equal(login.status, 200);
   const cookie = login.headers.getSetCookie().find((value) => value.startsWith('auth='));
   assert.ok(cookie);
+  const headers = { Cookie: cookie.split(';')[0] };
   const self = await fetch('http://127.0.0.1:5000/api/user/self', {
-    headers: { Cookie: cookie.split(';')[0] },
+    headers,
     signal: AbortSignal.timeout(10000),
   });
   assert.equal(self.status, 200);
   assert.equal((await self.json()).orgId, organizationId);
+
+  for (const adminPath of ['/channels', '/payments/stripe/config']) {
+    const result = await fetch('http://127.0.0.1:5000/api/admin' + adminPath, {
+      headers,
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(result.status, 200, adminPath);
+  }
+  const signup = await fetch('http://127.0.0.1:5000/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'LOCAL', email: 'closed-signup@example.test',
+      company: 'Blocked signup fixture', password,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(signup.status, 400);
+  assert.match(await signup.text(), /Registration is disabled/);
 
   process.env.ENCRYPTION_KEY = randomBytes(32).toString('base64');
   const unrelatedKey = new EncryptionService();

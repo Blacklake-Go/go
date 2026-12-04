@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AuthTokenDetails,
   PostDetails,
@@ -64,11 +65,12 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     };
   }
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('slack', true);
     const state = makeSecureId(6);
 
     return {
       url: `https://slack.com/oauth/v2/authorize?client_id=${
-        process.env.SLACK_ID
+        appCredentials.SLACK_ID
       }&redirect_uri=${encodeURIComponent(
         `${
           process?.env?.FRONTEND_URL?.indexOf('https') === -1
@@ -86,6 +88,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('slack');
     const { access_token, team, bot_user_id, scope } = await (
       await this.fetch(`https://slack.com/api/oauth.v2.access`, {
         method: 'POST',
@@ -93,8 +96,8 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: new URLSearchParams({
-          client_id: process.env.SLACK_ID!,
-          client_secret: process.env.SLACK_SECRET!,
+          client_id: appCredentials.SLACK_ID!,
+          client_secret: appCredentials.SLACK_SECRET!,
           code: params.code,
           redirect_uri: `${
             process?.env?.FRONTEND_URL?.indexOf('https') === -1

@@ -24,6 +24,7 @@ export * from './clipping.workflow';
 export * from './encrypt.tokens.workflow';
 export * from './automation.workflow';
 export * from './automation.cleanup.workflow';
+export * from './youtube.authorization.maintenance.workflow';
 
 export * from './post-workflows/post.workflow.v1.1.4';
 export * from './post-workflows/post.workflow.v1.1.5';

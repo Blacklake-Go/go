@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -98,11 +99,12 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('mastodon', true);
     const state = makeSecureId(6);
     const url = this.generateUrlDynamic(
       process.env.MASTODON_URL || 'https://mastodon.social',
       state,
-      process.env.MASTODON_CLIENT_ID!,
+      appCredentials.MASTODON_CLIENT_ID!,
       process.env.FRONTEND_URL!
     );
     return {
@@ -160,9 +162,10 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('mastodon');
     return this.dynamicAuthenticate(
-      process.env.MASTODON_CLIENT_ID!,
-      process.env.MASTODON_CLIENT_SECRET!,
+      appCredentials.MASTODON_CLIENT_ID!,
+      appCredentials.MASTODON_CLIENT_SECRET!,
       process.env.MASTODON_URL || 'https://mastodon.social',
       params.code
     );

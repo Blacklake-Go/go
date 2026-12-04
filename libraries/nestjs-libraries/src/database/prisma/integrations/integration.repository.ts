@@ -1,8 +1,8 @@
-import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
+import { PrismaRepository, PrismaTransaction } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
 import dayjs from 'dayjs';
-import { Integration, Prisma } from '@prisma/client';
+import { Integration, Post, Prisma } from '@prisma/client';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import { IntegrationTimeDto } from '@gitroom/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
@@ -67,7 +67,8 @@ export class IntegrationRepository {
     private _exisingPlugData: PrismaRepository<'exisingPlugData'>,
     private _customers: PrismaRepository<'customer'>,
     private _mentions: PrismaRepository<'mentions'>,
-    private _encryptionService: EncryptionService
+    private _encryptionService: EncryptionService,
+    private _transaction: PrismaTransaction
   ) {}
 
   private async decryptTokens<T extends Partial<Integration>>(
@@ -650,7 +651,8 @@ export class IntegrationRepository {
 
   async readRefreshSnapshot(
     integration: Integration,
-    sharedLogin = false
+    sharedLogin = false,
+    includeDisabled = false
   ): Promise<IntegrationRefreshSnapshot | null> {
     if (
       !integration.id ||
@@ -669,7 +671,7 @@ export class IntegrationRepository {
         providerIdentifier: integration.providerIdentifier,
         internalId: integration.internalId,
         rootInternalId: integration.rootInternalId ?? null,
-        disabled: false,
+        ...(includeDisabled ? {} : { disabled: false }),
         deletedAt: null,
       },
     });
@@ -723,7 +725,7 @@ export class IntegrationRepository {
       refreshNeeded: false,
     };
     const { count } = await model.updateMany({
-      where: { ...snapshot.expected, disabled: false, deletedAt: null },
+      where: { ...snapshot.expected, disabled: snapshot.channel.disabled, deletedAt: null },
       data,
     });
 
@@ -766,6 +768,19 @@ export class IntegrationRepository {
     });
 
     return Promise.all(integrations.map((p) => this.decryptTokens(p)));
+  }
+
+  findYouTubeAuthorizationBatch(afterId?: string) {
+    return this._integration.model.integration.findMany({
+      where: {
+        providerIdentifier: 'youtube',
+        deletedAt: null,
+        refreshToken: { not: '' },
+        ...(afterId ? { id: { gt: afterId } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: 10,
+    });
   }
 
   // Only the attempt that flips the flag reports it, so parallel failed
@@ -1152,6 +1167,146 @@ export class IntegrationRepository {
         deletedAt: new Date(),
       },
     });
+  }
+
+  async disconnectHostedYouTube(
+    org: string,
+    id: string,
+    revoke: (token: string) => Promise<void>
+  ): Promise<{ id: string } | null> {
+    return this._transaction.model.$transaction(async (db) => {
+      const target = await db.integration.findFirst({
+        where: { id, organizationId: org, providerIdentifier: 'youtube' },
+        select: { rootInternalId: true, deletedAt: true, token: true, refreshToken: true },
+      });
+      if (!target) return null;
+      if (target.deletedAt && !target.token && !target.refreshToken) return { id };
+
+      const root = target.rootInternalId;
+      if (!root) {
+        throw new ConflictException('This Google authorization cannot be identified. Contact support to disconnect it.');
+      }
+      const grant = await db.$queryRaw<Pick<Integration, 'id' | 'organizationId' | 'deletedAt'>[]>`
+        SELECT id, "organizationId", "deletedAt" FROM "Integration"
+        WHERE "providerIdentifier" = 'youtube' AND "rootInternalId" = ${root}
+        ORDER BY id FOR UPDATE
+      `;
+      if (!grant.some((channel) => channel.id === id && channel.organizationId === org)) {
+        const current = await db.integration.findFirst({
+          where: { id, organizationId: org, providerIdentifier: 'youtube' },
+          select: { deletedAt: true, token: true, refreshToken: true },
+        });
+        if (current?.deletedAt && !current.token && !current.refreshToken) return { id };
+        throw new ConflictException('This channel changed. Refresh the page and try again.');
+      }
+      if (grant.some((channel) => channel.organizationId !== org && !channel.deletedAt)) {
+        throw new ConflictException(
+          'This Google authorization is shared with another workspace. Contact support or revoke it in your Google Account settings.'
+        );
+      }
+
+      const channelIds = grant.filter((channel) => channel.organizationId === org).map((channel) => channel.id);
+      const channels = await db.integration.findMany({
+        where: { id: { in: channelIds }, organizationId: org },
+        select: { id: true, deletedAt: true, token: true, refreshToken: true },
+      });
+      const posts = await db.$queryRaw<Pick<Post, 'dispatchClaimedBy'>[]>`
+        SELECT "dispatchClaimedBy" FROM "Post"
+        WHERE "organizationId" = ${org}
+          AND "integrationId" IN (${Prisma.join(channelIds)})
+        ORDER BY id FOR UPDATE
+      `;
+      if (posts.some((post) => post.dispatchClaimedBy)) {
+        throw new ConflictException('A post is being published. Try again after it finishes.');
+      }
+
+      const tokens = new Set<string>();
+      for (const channel of channels) {
+        const credentials = await this.decryptTokens(channel);
+        const token = credentials?.refreshToken || credentials?.token;
+        if (token) tokens.add(token);
+      }
+      await Promise.all([...tokens].map(revoke));
+
+      await this.eraseHostedYouTubeChannels(db, org, channels);
+      return { id };
+    }, { timeout: 12_000 });
+  }
+
+  async purgeInvalidHostedYouTubeAuthorization(snapshot: IntegrationRefreshSnapshot) {
+    const { id, organizationId, providerIdentifier } = snapshot.expected;
+    if (providerIdentifier !== 'youtube' || !snapshot.channel.refreshToken) return false;
+
+    return this._transaction.model.$transaction(async (db) => {
+      await db.$queryRaw`
+        SELECT id FROM "Integration"
+        WHERE id = ${id} AND "organizationId" = ${organizationId}
+        FOR UPDATE
+      `;
+      const current = await db.integration.findFirst({
+        where: { ...snapshot.expected, deletedAt: null },
+        select: { id: true, deletedAt: true },
+      });
+      if (!current) return false;
+      await this.eraseHostedYouTubeChannels(db, organizationId, [current]);
+      return true;
+    }, { timeout: 12_000 });
+  }
+
+  private async eraseHostedYouTubeChannels(
+    db: Prisma.TransactionClient,
+    org: string,
+    channels: Pick<Integration, 'id' | 'deletedAt'>[]
+  ) {
+    const channelIds = channels.map(({ id }) => id);
+    const posts = { organizationId: org, integrationId: { in: channelIds } };
+    const now = new Date();
+    await db.post.updateMany({
+      where: { ...posts, deletedAt: null },
+      data: { deletedAt: now },
+    });
+    await db.post.updateMany({
+      where: posts,
+      data: {
+        releaseId: null,
+        releaseURL: null,
+        error: null,
+        dispatchRevision: null,
+        dispatchDueAt: null,
+        dispatchStartedAt: null,
+        dispatchClaimedBy: null,
+      },
+    });
+    await db.errors.deleteMany({
+      where: { organizationId: org, post: { integrationId: { in: channelIds } } },
+    });
+    await db.automationRun.deleteMany({
+      where: { organizationId: org, platform: 'youtube', integrationId: { in: channelIds } },
+    });
+    await db.exisingPlugData.deleteMany({ where: { integrationId: { in: channelIds } } });
+    for (const channel of channels) {
+      await db.integration.update({
+        where: { id: channel.id, organizationId: org },
+        data: {
+          deletedAt: channel.deletedAt ?? now,
+          disabled: true,
+          internalId: `disconnected_${channel.id}`,
+          rootInternalId: null,
+          name: 'Disconnected YouTube channel',
+          customName: null,
+          picture: null,
+          profile: null,
+          token: '',
+          refreshToken: null,
+          tokenExpiration: null,
+          inBetweenSteps: false,
+          refreshNeeded: false,
+          scopes: null,
+          customInstanceDetails: null,
+          additionalSettings: null,
+        },
+      });
+    }
   }
 
   async deleteIntegrationsForAccount(org: string) {

@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AuthTokenDetails,
   PostDetails,
@@ -27,6 +28,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
   dto = DiscordDto;
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('discord');
     const { access_token, expires_in, refresh_token } = await (
       await this.fetch('https://discord.com/api/oauth2/token', {
         method: 'POST',
@@ -37,9 +39,9 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Authorization: `Basic ${Buffer.from(
-            process.env.DISCORD_CLIENT_ID +
+            appCredentials.DISCORD_CLIENT_ID +
               ':' +
-              process.env.DISCORD_CLIENT_SECRET
+              appCredentials.DISCORD_CLIENT_SECRET
           ).toString('base64')}`,
         },
       })
@@ -64,10 +66,11 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     };
   }
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('discord', true);
     const state = makeSecureId(6);
     return {
       url: `https://discord.com/oauth2/authorize?client_id=${
-        process.env.DISCORD_CLIENT_ID
+        appCredentials.DISCORD_CLIENT_ID
       }&permissions=377957124096&response_type=code&redirect_uri=${encodeURIComponent(
         `${process.env.FRONTEND_URL}/integrations/social/discord`
       )}&integration_type=0&scope=bot+identify+guilds&state=${state}`,
@@ -81,6 +84,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('discord');
     const { access_token, expires_in, refresh_token, scope, guild } = await (
       await this.fetch('https://discord.com/api/oauth2/token', {
         method: 'POST',
@@ -92,9 +96,9 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Authorization: `Basic ${Buffer.from(
-            process.env.DISCORD_CLIENT_ID +
+            appCredentials.DISCORD_CLIENT_ID +
               ':' +
-              process.env.DISCORD_CLIENT_SECRET
+              appCredentials.DISCORD_CLIENT_SECRET
           ).toString('base64')}`,
         },
       })
@@ -123,10 +127,11 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
 
   @Tool({ description: 'Channels', dataSchema: [] })
   async channels(accessToken: string, params: any, id: string) {
+    const appCredentials = await readChannelCredentials('discord');
     const list = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/channels`, {
         headers: {
-          Authorization: `Bot ${process.env.DISCORD_BOT_TOKEN_ID}`,
+          Authorization: `Bot ${appCredentials.DISCORD_BOT_TOKEN_ID}`,
         },
       })
     ).json();
@@ -149,6 +154,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     media: PostDetails['media']
   ) {
     return this.runStreamedUpload(async () => {
+    const appCredentials = await readChannelCredentials('discord');
       const form = new FormDataUpload();
       form.append(
         'payload_json',
@@ -181,7 +187,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         {
           headers: {
             ...form.getHeaders(),
-            Authorization: `Bot ${process.env.DISCORD_BOT_TOKEN_ID}`,
+            Authorization: `Bot ${appCredentials.DISCORD_BOT_TOKEN_ID}`,
           },
         }
       );
@@ -235,6 +241,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
+    const appCredentials = await readChannelCredentials('discord');
     const [commentPost] = postDetails;
     const channel = commentPost.settings.channel;
     await this.assertChannelInGuild(id, channel);
@@ -251,7 +258,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
           {
             method: 'POST',
             headers: {
-              Authorization: `Bot ${process.env.DISCORD_BOT_TOKEN_ID}`,
+              Authorization: `Bot ${appCredentials.DISCORD_BOT_TOKEN_ID}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
@@ -281,11 +288,12 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
   }
 
   async changeNickname(id: string, accessToken: string, name: string) {
+    const appCredentials = await readChannelCredentials('discord');
     await (
       await this.fetch(`https://discord.com/api/guilds/${id}/members/@me`, {
         method: 'PATCH',
         headers: {
-          Authorization: `Bot ${process.env.DISCORD_BOT_TOKEN_ID}`,
+          Authorization: `Bot ${appCredentials.DISCORD_BOT_TOKEN_ID}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -305,10 +313,11 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     id: string,
     integration: Integration
   ) {
+    const appCredentials = await readChannelCredentials('discord');
     const allRoles = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/roles`, {
         headers: {
-          Authorization: `Bot ${process.env.DISCORD_BOT_TOKEN_ID}`,
+          Authorization: `Bot ${appCredentials.DISCORD_BOT_TOKEN_ID}`,
           'Content-Type': 'application/json',
         },
       })
@@ -325,7 +334,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         `https://discord.com/api/guilds/${id}/members/search?query=${data.query}`,
         {
           headers: {
-            Authorization: `Bot ${process.env.DISCORD_BOT_TOKEN_ID}`,
+            Authorization: `Bot ${appCredentials.DISCORD_BOT_TOKEN_ID}`,
             'Content-Type': 'application/json',
           },
         }

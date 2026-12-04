@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -19,11 +20,12 @@ import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorato
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 import { GmbSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/gmb.settings.dto';
 
-const clientAndGmb = () => {
+const clientAndGmb = async (connecting = false) => {
+  const app = await readChannelCredentials('gmb', connecting);
   const client = new google.auth.OAuth2({
-    clientId: process.env.GOOGLE_GMB_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID,
+    clientId: app.GOOGLE_GMB_CLIENT_ID || app.YOUTUBE_CLIENT_ID,
     clientSecret:
-      process.env.GOOGLE_GMB_CLIENT_SECRET || process.env.YOUTUBE_CLIENT_SECRET,
+      app.GOOGLE_GMB_CLIENT_SECRET || app.YOUTUBE_CLIENT_SECRET,
     redirectUri: `${process.env.FRONTEND_URL}/integrations/social/gmb`,
   });
 
@@ -141,7 +143,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
-    const { client, oauth2 } = clientAndGmb();
+    const { client, oauth2 } = await clientAndGmb();
     client.setCredentials({ refresh_token });
     const { credentials } = await client.refreshAccessToken();
     const user = oauth2(client);
@@ -165,7 +167,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
 
   async generateAuthUrl() {
     const state = makeSecureId(7);
-    const { client } = clientAndGmb();
+    const { client } = await clientAndGmb(true);
     return {
       url: client.generateAuthUrl({
         access_type: 'offline',
@@ -184,7 +186,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
-    const { client, oauth2 } = clientAndGmb();
+    const { client, oauth2 } = await clientAndGmb();
     const { tokens } = await client.getToken(params.code);
     client.setCredentials(tokens);
     const { scopes } = await client.getTokenInfo(tokens.access_token!);

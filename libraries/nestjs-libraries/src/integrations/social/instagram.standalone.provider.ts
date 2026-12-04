@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AuthTokenDetails,
   AutomationComment,
@@ -126,11 +127,12 @@ export class InstagramStandaloneProvider
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('instagram-standalone', true);
     const state = makeSecureId(6);
     return {
       url:
         `https://www.instagram.com/oauth/authorize?enable_fb_login=0&client_id=${
-          process.env.INSTAGRAM_APP_ID
+          appCredentials.INSTAGRAM_APP_ID
         }&redirect_uri=${encodeURIComponent(
           `${
             process?.env.FRONTEND_URL?.indexOf('https') == -1
@@ -150,9 +152,10 @@ export class InstagramStandaloneProvider
     codeVerifier: string;
     refresh: string;
   }) {
+    const appCredentials = await readChannelCredentials('instagram-standalone');
     const formData = new FormData();
-    formData.append('client_id', process.env.INSTAGRAM_APP_ID!);
-    formData.append('client_secret', process.env.INSTAGRAM_APP_SECRET!);
+    formData.append('client_id', appCredentials.INSTAGRAM_APP_ID!);
+    formData.append('client_secret', appCredentials.INSTAGRAM_APP_SECRET!);
     formData.append('grant_type', 'authorization_code');
     formData.append(
       'redirect_uri',
@@ -185,8 +188,8 @@ export class InstagramStandaloneProvider
       await fetch(
         'https://graph.instagram.com/access_token' +
           '?grant_type=ig_exchange_token' +
-          `&client_id=${process.env.INSTAGRAM_APP_ID}` +
-          `&client_secret=${process.env.INSTAGRAM_APP_SECRET}` +
+          `&client_id=${appCredentials.INSTAGRAM_APP_ID}` +
+          `&client_secret=${appCredentials.INSTAGRAM_APP_SECRET}` +
           `&access_token=${getAccessToken.access_token}`
       )
     ).json();
@@ -333,9 +336,10 @@ export class InstagramStandaloneProvider
   }
 
   async automationVerification(request: AutomationWebhookRequest) {
+    const appCredentials = await readChannelCredentials('instagram-standalone');
     return instagramProvider.automationVerification(
       request,
-      process.env.INSTAGRAM_APP_SECRET
+      appCredentials.INSTAGRAM_APP_SECRET
     );
   }
 
@@ -344,11 +348,12 @@ export class InstagramStandaloneProvider
   }
 
   async subscribeToAutomations(integration: Integration) {
+    const appCredentials = await readChannelCredentials('instagram-standalone');
     return instagramProvider.subscribeToAutomations(
       integration,
       'graph.instagram.com',
       ['comments', 'messages'],
-      process.env.INSTAGRAM_APP_ID
+      appCredentials.INSTAGRAM_APP_ID
     );
   }
 

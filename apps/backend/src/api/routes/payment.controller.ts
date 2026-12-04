@@ -30,7 +30,7 @@ export class PaymentController {
       if (e instanceof HttpException) {
         throw e;
       }
-      throw new HttpException(e, 500);
+      throw new HttpException(provider === 'stripe' ? 'Payment notification processing failed' : e, 500);
     }
   }
 }

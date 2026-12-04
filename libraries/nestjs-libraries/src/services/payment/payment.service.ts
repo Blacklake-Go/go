@@ -15,19 +15,18 @@ export class PaymentService {
     rawBody: Buffer,
     headers: Record<string, string | string[] | undefined>
   ) {
-    const paymentProvider = this._paymentProviderManager.getProvider(provider);
+    const paymentProvider = await this._paymentProviderManager.getProvider(provider).forOperation();
     const event = await paymentProvider.validateWebhook(rawBody, headers);
     return paymentProvider.processWebhook(event);
   }
 
-  syncSubscription(provider: string, organizationId: string) {
-    return this._paymentProviderManager
-      .getProvider(provider)
-      .syncSubscription(organizationId);
+  async syncSubscription(provider: string, organizationId: string) {
+    const current = await this._paymentProviderManager.getProvider(provider).forOperation();
+    return current.syncSubscription(organizationId);
   }
 
   getDefaultProvider(platform: PaymentPlatform) {
-    return this._paymentProviderManager.getDefaultProvider(platform).provider;
+    return this._paymentProviderManager.getDefaultProvider(platform).provider.forOperation();
   }
 
   getDefaultProviderName(platform: PaymentPlatform) {
@@ -75,7 +74,7 @@ export class PaymentService {
       );
 
     if (!subscription) {
-      return this._paymentProviderManager.getDefaultProvider(platform).provider;
+      return this._paymentProviderManager.getDefaultProvider(platform).provider.forOperation();
     }
 
     const current = this._paymentProviderManager.getProvider(
@@ -88,7 +87,7 @@ export class PaymentService {
       );
     }
 
-    return current;
+    return current.forOperation();
   }
 
   // An organization subscribed through one provider cannot checkout, sync or
@@ -126,13 +125,12 @@ export class PaymentService {
       );
 
     if (subscription) {
-      return this._paymentProviderManager
-        .getProvider(subscription.provider)
-        .cancelAllSubscriptions(organizationId);
+      const current = await this._paymentProviderManager.getProvider(subscription.provider).forOperation();
+      return current.cancelAllSubscriptions(organizationId);
     }
 
     for (const { provider } of this._paymentProviderManager.getProviders()) {
-      await provider.cancelAllSubscriptions(organizationId);
+      await (await provider.forOperation()).cancelAllSubscriptions(organizationId);
     }
   }
 
@@ -140,7 +138,7 @@ export class PaymentService {
     accounts: { id: string; email: string }[]
   ) {
     for (const { provider } of this._paymentProviderManager.getProviders()) {
-      await provider.syncCustomerEmailsAfterSwitch(accounts);
+      await (await provider.forOperation()).syncCustomerEmailsAfterSwitch(accounts);
     }
   }
 }

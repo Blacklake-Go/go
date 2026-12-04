@@ -91,6 +91,16 @@ jobs:
     name: Compile frontend and backend services
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6399:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,6 +129,12 @@ jobs:
         env:
           NODE_OPTIONS: '--max-old-space-size=4096'
         run: pnpm exec nest build
+      - name: Verify hosted prices and checkout against loopback Stripe
+        env:
+          REDIS_URL: redis://127.0.0.1:6399
+          SUPDANCE_TEST_REDIS_URL: redis://127.0.0.1:6399
+          SUPDANCE_TEST_BACKEND_BUILD: apps/backend/dist
+        run: node apps/backend/test/stripe-catalog.fixture.cjs
       - name: Build publishing orchestrator
         working-directory: apps/orchestrator
         env:

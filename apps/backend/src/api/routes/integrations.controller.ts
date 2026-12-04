@@ -43,6 +43,7 @@ import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/aut
 import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
 import { registerOAuthState } from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -261,7 +262,7 @@ export class IntegrationsController {
         .getAllowedSocialsIntegrations()
         .includes(integration)
     ) {
-      throw new Error('Integration not allowed');
+      throw new HttpException('Channel is unavailable for new connections', HttpStatus.FORBIDDEN);
     }
 
     // A provider migrated via MIGRATE_PROVIDERS reconnects through its target
@@ -277,6 +278,14 @@ export class IntegrationsController {
 
     if (!this._integrationManager.isProviderConfigured(integrationProvider.identifier)) {
       throw new HttpException('Channel setup is required', HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    if (isSupdanceSaasEnabled() && integrationProvider.identifier === 'youtube') {
+      return this._integrationService.createConnectLink(org.id, 'youtube', redirectUrl, {
+        refresh,
+        onboarding: onboarding === 'true',
+        allowNativeReturn: true,
+      });
     }
 
     if (integrationProvider.externalUrl && !externalUrl) {
@@ -501,17 +510,11 @@ export class IntegrationsController {
     @GetOrgFromRequest() org: Organization,
     @Body('id') id: string
   ) {
-    const isTherePosts = await this._integrationService.getPostsForChannel(
+    return this._integrationService.deleteChannel(
       org.id,
-      id
+      id,
+      (group) => this._postService.deletePost(org.id, group)
     );
-    if (isTherePosts.length) {
-      for (const post of isTherePosts) {
-        this._postService.deletePost(org.id, post.group).catch((err) => {});
-      }
-    }
-
-    return this._integrationService.deleteChannel(org.id, id);
   }
 
   @Get('/plug/list')

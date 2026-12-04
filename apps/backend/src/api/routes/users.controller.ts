@@ -1,3 +1,4 @@
+import { requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import {
   Body,
   Controller,
@@ -94,21 +95,21 @@ export class UsersController {
     return {
       ...user,
       orgId: organization.id,
-      totalChannels: !process.env.STRIPE_PUBLISHABLE_KEY
+      totalChannels: !requiresSubscriptionLimits()
         ? 10000
         : // @ts-ignore
           organization?.subscription?.totalChannels || pricing.FREE.channel,
       tier:
         // @ts-ignore
         organization?.subscription?.subscriptionTier ||
-        (!process.env.STRIPE_PUBLISHABLE_KEY ? 'ULTIMATE' : 'FREE'),
+        (!requiresSubscriptionLimits() ? 'ULTIMATE' : 'FREE'),
       // @ts-ignore
       role: organization?.users[0]?.role,
       // @ts-ignore
       isLifetime: !!organization?.subscription?.isLifetime,
       admin: !!user.isSuperAdmin,
       impersonate: !!impersonate,
-      isTrailing: !process.env.STRIPE_PUBLISHABLE_KEY
+      isTrailing: !requiresSubscriptionLimits()
         ? false
         : organization?.isTrailing,
       allowTrial: organization?.allowTrial,
@@ -260,7 +261,7 @@ export class UsersController {
   @Get('/subscription/tiers')
   @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async tiers() {
-    return this._paymentService.getDefaultProvider('web').getPackages();
+    return (await this._paymentService.getDefaultProvider('web')).getPackages();
   }
 
   @Post('/join-org')

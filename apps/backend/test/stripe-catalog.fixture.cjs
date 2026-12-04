@@ -1,0 +1,177 @@
+// Run with the isolated Redis and a compiled backend. All Stripe HTTP stays on loopback.
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const path = require('node:path');
+const { once } = require('node:events');
+const Stripe = require('stripe');
+const redis = new URL(process.env.SUPDANCE_TEST_REDIS_URL);
+assert.equal(redis.hostname, '127.0.0.1');
+assert.equal(process.env.REDIS_URL, redis.href);
+Object.assign(process.env, {
+  SUPDANCE_SAAS_MODE: 'true', SUPDANCE_CONFIG_ENVIRONMENT: 'test', SUPDANCE_CONFIG_SETUP: 'false',
+  SUPDANCE_MANAGED_PROVIDERS: 'youtube', STRIPE_ACCOUNT_ID: 'acct_fixture', STRIPE_SECRET_KEY: 'sk_test_fixture',
+  STRIPE_PUBLISHABLE_KEY: 'pk_test_fixture', FRONTEND_URL: 'https://localhost:25427',
+});
+const libs = path.resolve(process.env.SUPDANCE_TEST_BACKEND_BUILD, 'libraries');
+const { StripeService } = require(path.join(libs, 'nestjs-libraries/src/services/stripe.service'));
+const { ioRedis } = require(path.join(libs, 'nestjs-libraries/src/redis/redis.service'));
+const { setHostedChannelsReady } = require(path.join(libs, 'helpers/src/configuration/supdance-saas.configuration'));
+const amounts = { STANDARD: [2900, 27800], TEAM: [3900, 37400], PRO: [4900, 47000], ULTIMATE: [9900, 95000] };
+const expected = Object.entries(amounts).flatMap(([plan, amounts]) => amounts.map((amount, i) => {
+  const key = plan.toLowerCase() + (i ? '_yearly' : '_monthly');
+  return { id: 'price_' + key, active: true, livemode: false, lookup_key: key, currency: 'usd', type: 'recurring',
+    product: { id: 'prod_' + plan, name: plan, active: true, livemode: false },
+    recurring: { interval: i ? 'year' : 'month', interval_count: 1, usage_type: 'licensed' },
+    unit_amount: amount, unit_amount_decimal: String(amount), billing_scheme: 'per_unit' };
+}));
+const calls = [];
+let account = 'acct_fixture', prices = structuredClone(expected), subscriptions = [], hasMore = false;
+let localSub = null;
+const org = { id: 'fixture-price-catalog', paymentId: 'cus_fixture' };
+const list = data => ({object:'list', has_more:false, data});
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const form = new URLSearchParams(Buffer.concat(chunks).toString());
+  const route = req.method + ' ' + url.pathname;
+  calls.push({route, form, query:url.searchParams});
+  let result;
+  switch (route) {
+    case 'GET /v1/account': result = {id:account}; break;
+    case 'GET /v1/prices':
+      result = {...list(prices), has_more:hasMore};
+      break;
+    case 'GET /v1/subscriptions': result = list(subscriptions); break;
+    case 'GET /v1/subscriptions/sub_fixture': result = {id:'sub_fixture', latest_invoice:null}; break;
+    case 'GET /v1/checkout/sessions':
+    case 'GET /v1/promotion_codes': result = list([]); break;
+    case 'POST /v1/checkout/sessions': result = { id:'cs_fixture', url:'https://example.invalid/checkout', client_secret:'fixture_reply' }; break;
+    case 'POST /v1/billing_portal/sessions': result = {url:'https://example.invalid/portal'}; break;
+    case 'POST /v1/customers/cus_fixture': result = {id:'cus_fixture'}; break;
+    case 'POST /v1/invoices/create_preview': result = {amount_due:4000}; break;
+    case 'POST /v1/subscriptions/sub_fixture': result = {id:'sub_fixture'}; break;
+    default: res.writeHead(400, {'content-type':'application/json'}); res.end(JSON.stringify({error:{message:'Unknown fixture request'}})); return;
+  }
+  res.writeHead(200, {'content-type':'application/json'});
+  res.end(JSON.stringify(result));
+});
+
+async function run() {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const stripe = new Stripe('sk_test_fixture', { host:'127.0.0.1', port:server.address().port, protocol:'http', maxNetworkRetries:0 });
+  let billingOwner = org;
+  const service = new StripeService({getSubscription:async () => localSub}, {getOrgById:async () => org, getHostedBillingOwner:async () => billingOwner},
+    {getUserById:async () => ({email:'buyer@example.invalid'})});
+  Object.defineProperty(service, 'stripe', {value:stripe});
+  service.forOperation = async () => service;
+  const inspect = () => service.inspectHostedPrices();
+  const args = body => [undefined, org.id, 'fixture-buyer', body, false];
+  const standard = {billing:'STANDARD', period:'MONTHLY'};
+  const all = await inspect();
+  assert.equal(all.ready, true);
+  const query = calls.find(c=>c.route==='GET /v1/prices').query;
+  assert.deepEqual([...query].filter(([key])=>key.startsWith('lookup_keys')).map(([,key])=>key), expected.map(p=>p.lookup_key));
+  assert.ok([...query.values()].includes('data.product'));
+  assert.ok(calls.every(c=>c.route.startsWith('GET ')));
+  assert.deepEqual(all.rows.map(row=>row.priceId), expected.map(p=>p.id));
+  const packages = await service.getPackages();
+  assert.deepEqual(packages.year.map(row=>row.price), [278,374,470,950]);
+  const faults = [
+    ['amount', p => { p.unit_amount_decimal = '2900.1'; }], ['amount', p => { p.unit_amount++; }],
+    ['currency', p => { p.currency = 'eur'; }], ['environment', p => { p.livemode = true; }],
+    ['interval', p => { p.recurring.interval_count = 2; }], ['interval', p => { p.recurring.usage_type = 'metered'; }],
+    ['product', p => { p.product.name = 'OTHER'; }], ['product', p => { p.product.active = false; }],
+    ['product', p => { p.product.id = 'prod_other'; }], ['missing', p => { p.lookup_key = 'retired'; }],
+    ['amount', p => { p.transform_quantity = {divide_by:10,round:'up'}; }],
+  ];
+  for (const [code, change] of faults) {
+    prices = structuredClone(expected);
+    change(prices[0]);
+    const bad = await inspect();
+    assert.equal(bad.ready, false);
+    assert.equal(bad.rows[0].status, code);
+  }
+  prices = [...structuredClone(expected), expected[0]];
+  assert.equal((await inspect()).rows[0].status,'duplicate');
+  hasMore = true;
+  assert.equal((await inspect()).status,'ambiguous-catalog');
+  hasMore = false;
+  prices = structuredClone(expected);
+  account = 'acct_other';
+  assert.equal((await inspect()).status,'wrong-merchant');
+  org.paymentId = null;
+  setHostedChannelsReady(['youtube']);
+  calls.length = 0;
+  await assert.rejects(service.subscribe(...args(standard)), /prices are unavailable/);
+  assert.deepEqual(calls.map(c=>c.route), ['GET /v1/account']);
+  org.paymentId = 'cus_fixture';
+  calls.length = 0;
+  await assert.rejects(service.subscribe(...args(standard)), /merchant is unavailable/);
+  await assert.rejects(service.portalLink(org.id), /merchant is unavailable/);
+  await assert.rejects(service.getInvoices(org.id), /merchant is unavailable/);
+  assert.deepEqual(calls.map(c=>c.route), Array(3).fill('GET /v1/account'));
+  billingOwner = {id:'fixture-other-owner'};
+  calls.length=0;
+  await assert.rejects(service.getInvoices(org.id), /ownership changed/);
+  assert.equal(calls.length,0);
+  billingOwner=org;
+  account = 'acct_fixture';
+  process.env.SUPDANCE_CONFIG_ENVIRONMENT = 'live';
+  calls.length = 0;
+  assert.equal((await inspect()).status,'environment');
+  assert.equal(calls.length,0);
+  process.env.SUPDANCE_CONFIG_ENVIRONMENT = 'test';
+  const team = {billing:'TEAM', period:'YEARLY'};
+  setHostedChannelsReady(['youtube']);
+  await service.subscribe(...args(standard));
+  await service.embedded(undefined, org.id, 'fixture-buyer',team,true);
+  assert.deepEqual(calls.filter(c=>c.route==='POST /v1/checkout/sessions').map(c=>c.form.get('line_items[0][price]')),
+    ['price_standard_monthly','price_team_yearly']);
+  assert.ok(calls.filter(c=>c.route==='POST /v1/checkout/sessions').every(c=>c.form.get('currency')==='usd'));
+  for (const {form} of calls.filter(c=>c.route==='POST /v1/checkout/sessions')) {
+    const embedded = form.get('ui_mode') === 'custom';
+    const returned = new URL(form.get(embedded ? 'return_url' : 'success_url'));
+    assert.equal(returned.pathname,'/launches');
+    assert.equal(returned.searchParams.get('check'),form.get('subscription_data[metadata][uniqueId]'));
+    assert.equal(returned.searchParams.has('trialStart'),embedded);
+    if (!embedded) assert.equal(new URL(form.get('cancel_url')).search,'?cancel=true&plan=STANDARD&period=MONTHLY');
+  }
+  assert.equal((await service.prorate(org.id, team)).price,40);
+  assert.equal(calls.find(c=>c.route==='POST /v1/invoices/create_preview').form.get('subscription_details[items][0][price]'),'price_team_yearly');
+  localSub = {subscriptionTier:'STANDARD'};
+  subscriptions = [{id:'sub_fixture', customer:'cus_fixture', status:'active',metadata:{service:'gitroom'},items:{data:[{id:'si_fixture'}]}}];
+  await service.subscribe(...args(team));
+  assert.equal(calls.find(c=>c.route==='POST /v1/subscriptions/sub_fixture').form.get('items[0][price]'),'price_team_yearly');
+  localSub = null;
+  process.env.SUPDANCE_CONFIG_SETUP = 'true';
+  prices = [];
+  calls.length = 0;
+  const old = await service.subscribe(...args(team));
+  assert.equal(old.portal,'https://example.invalid/portal');
+  assert.ok(!calls.some(c=>c.route.includes('/prices') || c.route.includes('/checkout')));
+  Object.assign(process.env, {
+    SUPDANCE_CONFIG_SETUP:'false', STRIPE_SIGNING_KEY:'whsec_fixture', JWT_SECRET:'x'.repeat(48),
+    DATABASE_URL:'postgresql://fixture@127.0.0.1/unused', NEXT_PUBLIC_BACKEND_URL:'https://localhost:25427/api',
+    SUPDANCE_TERMS_URL:'https://localhost:25427/terms', SUPDANCE_PRIVACY_URL:'https://localhost:25427/privacy',
+    SUPDANCE_SOURCE_URL:'https://example.invalid/fixture', SUPDANCE_SUPPORT_EMAIL:'support@example.invalid',
+    EMAIL_PROVIDER:'resend', EMAIL_FROM_ADDRESS:'sender@example.invalid', EMAIL_FROM_NAME:'Fixture',
+    RESEND_API_KEY:'fixture', ENCRYPTION_PROVIDER:'local', ENCRYPTION_KEY:Buffer.alloc(32,1).toString('base64'),
+  });
+  const { RootController } = require(path.resolve(libs, '../apps/backend/src/api/routes/root.controller'));
+  setHostedChannelsReady(['youtube']);
+  const closed = await new RootController(service).channelAvailability();
+  assert.equal(closed.acceptingCustomers, false);
+  prices = structuredClone(expected);
+  const restarted = new StripeService();
+  Object.defineProperty(restarted, 'stripe', {value:stripe});
+  restarted.forOperation = async () => restarted;
+  const open = await new RootController(restarted).channelAvailability();
+  assert.deepEqual(open, {environment:'test',channels:['youtube'],acceptingCustomers:true});
+  console.log('Eight prices, merchant and mode binding, invalid catalog rejection, both checkout modes, preview, plan change existing portal and public sale gate verified against loopback Stripe HTTP.');
+}
+run().catch(err=>{ console.error(err.message); process.exitCode=1; }).finally(async()=>{
+  ioRedis.disconnect();
+  if (server.listening) await new Promise(resolve=>server.close(resolve));
+});

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { usePublicAvailability } from '../marketing/use-public-availability';
 import {
   FiArrowUpRight,
   FiArrowRight,
@@ -461,8 +462,9 @@ const faqs = [
 ];
 
 export function SupdanceHomePage(props: SupdancePublicConfig) {
-  const heroChannels = props.channels.length
-    ? props.channels.slice(0, 14)
+  const { channels, acceptingCustomers } = usePublicAvailability(props);
+  const heroChannels = channels.length
+    ? channels.slice(0, 14)
     : platforms.slice(0, 14).map((platform) => platform.name);
   return (
     <div className={styles.shell}>
@@ -471,7 +473,7 @@ export function SupdanceHomePage(props: SupdancePublicConfig) {
       </a>
       <SupdanceMarketingHeader
         active="home"
-        acceptingCustomers={props.acceptingCustomers}
+        acceptingCustomers={acceptingCustomers}
         supportEmail={props.supportEmail}
       />
       <main id="main">
@@ -510,15 +512,15 @@ export function SupdanceHomePage(props: SupdancePublicConfig) {
           <ActionLink>找到适合你的方案</ActionLink>
           <div
             className={styles.heroPlatforms}
-            aria-label={props.channels.length ? '当前开放渠道' : '平台适配示例'}
+            aria-label={channels.length ? '当前开放渠道' : '平台适配示例'}
           >
             {heroChannels.map((name) => (
               <PlatformIcon key={name} name={name} size={29} />
             ))}
           </div>
           <a className={styles.channelHint} href="#channels">
-            {props.channels.length
-              ? `${props.channels.length} 种渠道已配置 · 查看可用平台`
+            {channels.length
+              ? `${channels.length} 种渠道已配置 · 查看可用平台`
               : '平台适配示例 · 查看当前开放渠道'}
             <FiArrowRight aria-hidden="true" />
           </a>
@@ -870,10 +872,10 @@ export function SupdanceHomePage(props: SupdancePublicConfig) {
               你授权自己的账号，管理自己的内容。
             </p>
           </div>
-          {props.channels.length > 0 ? (
+          {channels.length > 0 ? (
             <>
               <div className={styles.channelGrid}>
-                {props.channels.map((name) => (
+                {channels.map((name) => (
                   <div className={styles.channelTile} key={name}>
                     <PlatformIcon name={name} size={40} />
                     <span>{name}</span>

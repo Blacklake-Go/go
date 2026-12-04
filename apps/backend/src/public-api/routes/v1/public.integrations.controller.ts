@@ -62,6 +62,7 @@ import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/s
 import dayjs from 'dayjs';
 import { registerOAuthState } from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 
 @ApiTags('Public API')
 @Controller('/public/v1')
@@ -381,6 +382,15 @@ export class PublicIntegrationsController {
       );
     }
 
+    if (isSupdanceSaasEnabled() && integrationProvider.identifier === 'youtube') {
+      const existing = refresh
+        ? await this._integrationService.getIntegrationById(org.id, refresh)
+        : undefined;
+      return this._integrationService.createConnectLink(org.id, 'youtube', undefined, {
+        refresh: existing?.internalId || refresh,
+      });
+    }
+
     try {
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl();
@@ -581,17 +591,11 @@ export class PublicIntegrationsController {
     @Param('id') id: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const isTherePosts = await this._integrationService.getPostsForChannel(
+    return this._integrationService.deleteChannel(
       org.id,
-      id
+      id,
+      (group) => this._postsService.deletePost(org.id, group)
     );
-    if (isTherePosts.length) {
-      for (const post of isTherePosts) {
-        this._postsService.deletePost(org.id, post.group).catch(() => {});
-      }
-    }
-
-    return this._integrationService.deleteChannel(org.id, id);
   }
 
   @Get('/integration-settings/:id')

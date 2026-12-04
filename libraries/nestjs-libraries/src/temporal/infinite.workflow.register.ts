@@ -1,6 +1,7 @@
 import { Global, Injectable, Logger, Module, OnModuleInit } from '@nestjs/common';
 import { WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
 import { TemporalService } from 'nestjs-temporal-core';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 
 @Injectable()
 export class InfiniteWorkflowRegister implements OnModuleInit {
@@ -19,6 +20,18 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
         if (!(error instanceof WorkflowExecutionAlreadyStartedError)) {
           if (durable) throw error;
           this.logger.warn('Could not start the post dispatch workflow');
+        }
+      }
+    }
+    if (isSupdanceSaasEnabled()) {
+      try {
+        await this._temporalService.client.getRawClient().workflow.start(
+          'youtubeAuthorizationMaintenanceWorkflow',
+          { workflowId: 'supdance-youtube-authorization-maintenance', taskQueue: 'main' }
+        );
+      } catch (error) {
+        if (!(error instanceof WorkflowExecutionAlreadyStartedError)) {
+          this.logger.warn('Could not start the YouTube authorization maintenance workflow');
         }
       }
     }

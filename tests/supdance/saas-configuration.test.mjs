@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   assertSupdanceSaasConfiguration,
+  requiresSubscriptionLimits,
   getSupdanceManagedProviders,
   getSupdanceSaasConfigurationIssues,
   hasSupdanceManagedProviders,
   isSupdanceManagedProvider,
+  isSupdanceOperatorSetup,
   isSupdanceSaasEnabled,
 } from '../../libraries/helpers/src/configuration/supdance-saas.configuration.ts';
 
@@ -24,6 +26,7 @@ const configured = () => ({
   NEXT_PUBLIC_BACKEND_URL: 'https://go.example.com/api',
   SUPDANCE_TERMS_URL: 'https://go.example.com/terms',
   SUPDANCE_PRIVACY_URL: 'https://go.example.com/privacy',
+  SUPDANCE_YOUTUBE_POLICY_VERSION: 'fixture-v1',
   SUPDANCE_SOURCE_URL: 'https://github.com/example/project/tree/test-commit',
   SUPDANCE_SUPPORT_EMAIL: 'support@example.com',
   EMAIL_PROVIDER: 'resend',
@@ -41,6 +44,24 @@ test('upstream self-hosted behavior remains opt-in and unchanged', () => {
   assert.doesNotThrow(() =>
     assertSupdanceSaasConfiguration({ SUPDANCE_SAAS_MODE: 'false' })
   );
+});
+
+test('YouTube is offered only with a configured hosted policy revision and safe policy links', () => {
+  const ready = {
+    ...configured(),
+    SUPDANCE_MANAGED_PROVIDERS: 'youtube',
+    YOUTUBE_CLIENT_ID: 'fixture-google-client',
+    YOUTUBE_CLIENT_SECRET: 'fixture-google-secret',
+  };
+  assert.equal(isSupdanceManagedProvider('youtube', ready), true);
+  for (const change of [
+    { SUPDANCE_YOUTUBE_POLICY_VERSION: '' },
+    { SUPDANCE_YOUTUBE_POLICY_VERSION: 'version with spaces' },
+    { SUPDANCE_PRIVACY_URL: 'http://go.example.com/privacy' },
+    { SUPDANCE_TERMS_URL: 'https://user:secret@go.example.com/terms' },
+  ]) {
+    assert.equal(isSupdanceManagedProvider('youtube', { ...ready, ...change }), false);
+  }
 });
 
 test('a misspelled mode fails instead of silently disabling protections', () => {
@@ -310,4 +331,39 @@ test('diagnostics and doctor never disclose secret values', () => {
   assert.equal(result.configurationReady, false);
   assert.equal(result.liveCredentialsVerified, false);
   assert.equal(result.platformApprovalsVerified, false);
+});
+
+test('hosted limits survive a missing payment key and self-hosted billing keeps its prior behavior', () => {
+  assert.equal(requiresSubscriptionLimits({ SUPDANCE_SAAS_MODE: 'true' }), true);
+  assert.equal(requiresSubscriptionLimits({ SUPDANCE_SAAS_MODE: 'false' }), false);
+  assert.equal(requiresSubscriptionLimits({ STRIPE_PUBLISHABLE_KEY: 'fixture' }), true);
+});
+
+test('closed setup permits an empty merchant only with an explicit configuration environment', () => {
+  const env = { ...configured(), SUPDANCE_CONFIG_SETUP: 'true', SUPDANCE_CONFIG_ENVIRONMENT: 'test' };
+  for (const key of ['STRIPE_PUBLISHABLE_KEY', 'STRIPE_SECRET_KEY', 'STRIPE_SIGNING_KEY']) delete env[key];
+  assert.doesNotThrow(() => assertSupdanceSaasConfiguration(env));
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...env, SUPDANCE_CONFIG_ENVIRONMENT: '' }));
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...env, STRIPE_SECRET_KEY: 'invalid' }));
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...env, NOT_SECURED: 'true' }));
+});
+
+test('operator setup can start without mail or policy links only while registration and checkout are closed', () => {
+  const env = { ...configured(), SUPDANCE_CONFIG_SETUP: 'true', DISABLE_REGISTRATION: 'true', SUPDANCE_CONFIG_ENVIRONMENT: 'live' };
+  for (const key of ['SUPDANCE_TERMS_URL', 'SUPDANCE_PRIVACY_URL', 'SUPDANCE_SUPPORT_EMAIL',
+    'EMAIL_PROVIDER', 'EMAIL_FROM_ADDRESS', 'EMAIL_FROM_NAME', 'RESEND_API_KEY',
+    'STRIPE_PUBLISHABLE_KEY', 'STRIPE_SECRET_KEY', 'STRIPE_SIGNING_KEY']) delete env[key];
+  assert.equal(isSupdanceOperatorSetup(env), true);
+  assert.equal(isSupdanceOperatorSetup({ ...env, SUPDANCE_SAAS_MODE: 'false' }), false);
+  assert.deepEqual(getSupdanceSaasConfigurationIssues(env), []);
+  for (const gate of ['SUPDANCE_CONFIG_SETUP', 'DISABLE_REGISTRATION']) {
+    const issues = getSupdanceSaasConfigurationIssues({ ...env, [gate]: 'false' });
+    for (const field of ['SUPDANCE_TERMS_URL', 'SUPDANCE_PRIVACY_URL', 'SUPDANCE_SUPPORT_EMAIL', 'EMAIL_PROVIDER']) {
+      assert.ok(issues.some(issue => issue.includes(field)), field);
+    }
+  }
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...env, EMAIL_PROVIDER: 'resend' }), /RESEND_API_KEY/);
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...env, SUPDANCE_PRIVACY_URL: 'http://go.example.com/privacy' }), /SUPDANCE_PRIVACY_URL/);
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...env, ENCRYPTION_KEY: '' }), /ENCRYPTION_KEY/);
+  assert.throws(() => assertSupdanceSaasConfiguration({ ...env, NOT_SECURED: 'true' }), /NOT_SECURED/);
 });

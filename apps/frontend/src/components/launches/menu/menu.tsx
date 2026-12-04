@@ -96,7 +96,7 @@ export const Menu: FC<{
 
   const fetch = useFetch();
   const router = useRouter();
-  const { extensionId } = useVariables();
+  const { extensionId, supdanceSaas } = useVariables();
   const { integrations, reloadCalendarView } = useCalendar();
   const toast = useToaster();
   const modal = useModals();
@@ -172,10 +172,17 @@ export const Menu: FC<{
     onChange(false);
   }, [t]);
   const deleteChannel = useCallback(async () => {
+    const disconnectsGoogle = supdanceSaas && integrations.some(
+      (integration) => integration.id === id && integration.identifier === 'youtube'
+    );
     if (
       !(await deleteDialog(
-        t('are_you_sure_delete_channel', 'Are you sure you want to delete this channel?'),
-        t('delete_channel_title', 'Delete Channel')
+        disconnectsGoogle
+          ? t('confirm_disconnect_youtube', 'Disconnect this Google authorization and the YouTube channels that share it in this workspace? Scheduled posts for these channels will be removed from the calendar.')
+          : t('are_you_sure_delete_channel', 'Are you sure you want to delete this channel?'),
+        disconnectsGoogle
+          ? t('disconnect_youtube', 'Disconnect YouTube')
+          : t('delete_channel_title', 'Delete Channel')
       ))
     ) {
       return;
@@ -189,6 +196,16 @@ export const Menu: FC<{
     if (deleteIntegration.status === 406) {
       toast.show(
         t('delete_posts_before_channel', 'You have to delete all the posts associated with this channel before deleting it'),
+        'warning'
+      );
+      return;
+    }
+    if (!deleteIntegration.ok) {
+      const result = await deleteIntegration.json().catch(() => null);
+      toast.show(
+        disconnectsGoogle && deleteIntegration.status === 409 && typeof result?.message === 'string'
+          ? result.message
+          : t('channel_delete_failed', 'Could not disconnect the channel. Please try again.'),
         'warning'
       );
       return;
@@ -216,7 +233,7 @@ export const Menu: FC<{
     toast.show(t('channel_deleted', 'Channel Deleted'), 'success');
     setShow(false);
     onChange(true);
-  }, [t, extensionId, id]);
+  }, [t, extensionId, id, integrations, supdanceSaas, fetch, onChange, toast]);
 
   const enableChannel = useCallback(async () => {
     await fetch('/integrations/enable', {

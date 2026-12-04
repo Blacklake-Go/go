@@ -972,6 +972,7 @@ export class PostsRepository {
       where: {
         id,
         organizationId: orgId,
+        deletedAt: null,
       },
       data: {
         releaseId,
@@ -990,10 +991,11 @@ export class PostsRepository {
     const update = await this._post.model.post.update({
       where: {
         id,
+        deletedAt: null,
         ...(claim
           ? { dispatchRevision: claim.revision, dispatchClaimedBy: claim.runId }
           : claim === null
-          ? { dispatchRevision: null, deletedAt: null }
+          ? { dispatchRevision: null }
           : {}),
       },
       data: {
@@ -1022,14 +1024,20 @@ export class PostsRepository {
 
     if (state === 'ERROR' && err && body) {
       try {
-        await this._errors.model.errors.create({
-          data: {
-            message: diagnosticJson(err),
-            organizationId: update.organizationId,
-            platform: update.integration.providerIdentifier,
-            postId: update.id,
-            body: diagnosticJson(body),
-          },
+        await this._transaction.model.$transaction(async (db) => {
+          const active = await db.$queryRaw<{ id: string }[]>`
+            SELECT id FROM "Post" WHERE id = ${id} AND "deletedAt" IS NULL FOR UPDATE
+          `;
+          if (!active.length) return;
+          await db.errors.create({
+            data: {
+              message: diagnosticJson(err),
+              organizationId: update.organizationId,
+              platform: update.integration.providerIdentifier,
+              postId: update.id,
+              body: diagnosticJson(body),
+            },
+          });
         });
       } catch (err) {}
     }

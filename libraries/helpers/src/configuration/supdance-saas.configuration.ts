@@ -46,10 +46,51 @@ export const supdanceManagedProviderCredentials: Record<
   tumblr: [['TUMBLR_CLIENT_ID', 'TUMBLR_CLIENT_SECRET']],
 };
 
+// Only the public readiness bit crosses into the shared policy. Credentials stay server-side.
+let readyChannels = new Set<string>();
+let readyUntil = 0;
+export function setHostedChannelsReady(channels: string[]) {
+  readyChannels = new Set(channels);
+  readyUntil = Date.now() + 30_000;
+}
+
+// These adapters use the same registered OAuth application and rotate together.
+export function channelCredentialGroup(channel: string) {
+  if (channel === 'instagram') return 'facebook';
+  if (channel === 'linkedin-page') return 'linkedin';
+  return channel;
+}
+
+export function editableChannelFields(channel: string): string[] {
+  if (!Object.prototype.hasOwnProperty.call(supdanceManagedProviderCredentials, channel)) return [];
+  // GMB inherits the YouTube application until a dedicated Google pair is supplied.
+  const sets = supdanceManagedProviderCredentials[channel];
+  return [...new Set((channel === 'gmb' ? sets.slice(0, 1) : sets).flat())];
+}
+
+export function usesStoredChannelConfig(env: SupdanceSaasEnvironment = process.env) {
+  return isSupdanceSaasEnabled(env) && ['test', 'live'].includes(env.SUPDANCE_CONFIG_ENVIRONMENT || '');
+}
+
 export function isSupdanceSaasEnabled(
   env: SupdanceSaasEnvironment = process.env
 ): boolean {
   return env.SUPDANCE_SAAS_MODE === 'true';
+}
+
+export function isSupdanceOperatorSetup(
+  env: SupdanceSaasEnvironment = process.env
+): boolean {
+  return isSupdanceSaasEnabled(env) &&
+    env.SUPDANCE_CONFIG_SETUP === 'true' &&
+    env.DISABLE_REGISTRATION === 'true';
+}
+
+/** Hosted plan enforcement remains active while a payment account is being configured. */
+export function requiresSubscriptionLimits(
+  env: SupdanceSaasEnvironment = process.env
+): boolean {
+  return isSupdanceSaasEnabled(env) || !!env.STRIPE_PUBLISHABLE_KEY;
 }
 
 export function getSupdanceManagedProviders(
@@ -65,7 +106,24 @@ export function getSupdanceManagedProviders(
   );
 }
 
-function hasCredentialSet(
+export function getHostedYouTubePolicy(env: SupdanceSaasEnvironment = process.env) {
+  const revision = env.SUPDANCE_YOUTUBE_POLICY_VERSION || '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(revision)) return undefined;
+
+  try {
+    const privacyUrl = new URL(env.SUPDANCE_PRIVACY_URL || '');
+    const termsUrl = new URL(env.SUPDANCE_TERMS_URL || '');
+    if ([privacyUrl, termsUrl].some(
+      (url) => url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
+    )) return undefined;
+
+    return { revision, privacyUrl: privacyUrl.href, termsUrl: termsUrl.href };
+  } catch {
+    return undefined;
+  }
+}
+
+export function hasCredentialSet(
   provider: string,
   env: SupdanceSaasEnvironment
 ): boolean {
@@ -104,7 +162,8 @@ export function isSupdanceManagedProvider(
 
   return (
     getSupdanceManagedProviders(env).includes(identifier) &&
-    hasCredentialSet(identifier, env)
+    (identifier !== 'youtube' || !!getHostedYouTubePolicy(env)) &&
+    (usesStoredChannelConfig(env) ? Date.now() < readyUntil && readyChannels.has(identifier) : hasCredentialSet(identifier, env))
   );
 }
 
@@ -138,6 +197,10 @@ export function getSupdanceSaasConfigurationIssues(
   }
 
   const issues: string[] = [];
+  const operatorSetup = isSupdanceOperatorSetup(env);
+  if (operatorSetup && !usesStoredChannelConfig(env)) {
+    issues.push('SUPDANCE_CONFIG_ENVIRONMENT must be test or live during operator setup');
+  }
   const requireValue = (key: string) => {
     if (!env[key]?.trim()) {
       issues.push(`${key} is required in SupDance SaaS mode`);
@@ -150,18 +213,20 @@ export function getSupdanceSaasConfigurationIssues(
   const secretMode = env.STRIPE_SECRET_KEY?.match(
     /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/
   )?.[1];
-  if (!publishableMode) {
+  const databaseBilling = usesStoredChannelConfig(env) &&
+    !env.STRIPE_PUBLISHABLE_KEY && !env.STRIPE_SECRET_KEY && !env.STRIPE_SIGNING_KEY;
+  if (!databaseBilling && !publishableMode) {
     issues.push(
       'STRIPE_PUBLISHABLE_KEY must be a valid publishable-key format'
     );
   }
-  if (!secretMode) {
+  if (!databaseBilling && !secretMode) {
     issues.push('STRIPE_SECRET_KEY must be a valid secret-key format');
   }
   if (publishableMode && secretMode && publishableMode !== secretMode) {
     issues.push('Stripe publishable and secret keys must use the same mode');
   }
-  if (!/^whsec_[A-Za-z0-9]+$/.test(env.STRIPE_SIGNING_KEY || '')) {
+  if (!databaseBilling && !/^whsec_[A-Za-z0-9]+$/.test(env.STRIPE_SIGNING_KEY || '')) {
     issues.push('STRIPE_SIGNING_KEY must be a valid webhook-secret format');
   }
 
@@ -189,8 +254,9 @@ export function getSupdanceSaasConfigurationIssues(
   for (const key of [
     'FRONTEND_URL',
     'NEXT_PUBLIC_BACKEND_URL',
-    'SUPDANCE_TERMS_URL',
-    'SUPDANCE_PRIVACY_URL',
+    ...['SUPDANCE_TERMS_URL', 'SUPDANCE_PRIVACY_URL'].filter(
+      (key) => !operatorSetup || env[key]
+    ),
     'SUPDANCE_SOURCE_URL',
     ...(env.MAIN_URL ? ['MAIN_URL'] : []),
   ]) {
@@ -213,39 +279,42 @@ export function getSupdanceSaasConfigurationIssues(
     }
   }
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.SUPDANCE_SUPPORT_EMAIL || '')) {
+  if ((!operatorSetup || env.SUPDANCE_SUPPORT_EMAIL) &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.SUPDANCE_SUPPORT_EMAIL || '')) {
     issues.push('SUPDANCE_SUPPORT_EMAIL must configure a valid email address');
   }
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.EMAIL_FROM_ADDRESS || '')) {
-    issues.push('EMAIL_FROM_ADDRESS must configure a valid sender address');
-  }
-  requireValue('EMAIL_FROM_NAME');
-  switch (env.EMAIL_PROVIDER) {
-    case 'resend':
-      requireValue('RESEND_API_KEY');
-      break;
-    case 'nodemailer': {
-      for (const key of ['EMAIL_HOST', 'EMAIL_USER', 'EMAIL_PASS']) {
-        requireValue(key);
-      }
-      const port = Number(env.EMAIL_PORT);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        issues.push('EMAIL_PORT must be a valid SMTP port');
-      }
-      if (env.EMAIL_SECURE !== 'true' && env.EMAIL_SECURE !== 'false') {
-        issues.push('EMAIL_SECURE must be exactly true or false');
-      }
-      break;
+  if (!operatorSetup || env.EMAIL_PROVIDER || env.EMAIL_FROM_ADDRESS || env.EMAIL_FROM_NAME) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.EMAIL_FROM_ADDRESS || '')) {
+      issues.push('EMAIL_FROM_ADDRESS must configure a valid sender address');
     }
-    case 'ses':
-      requireValue('SES_REGION');
-      if (!!env.SES_ACCESS_KEY?.trim() !== !!env.SES_SECRET_ACCESS_KEY?.trim()) {
-        issues.push('Explicit SES access credentials must be supplied as a pair');
+    requireValue('EMAIL_FROM_NAME');
+    switch (env.EMAIL_PROVIDER) {
+      case 'resend':
+        requireValue('RESEND_API_KEY');
+        break;
+      case 'nodemailer': {
+        for (const key of ['EMAIL_HOST', 'EMAIL_USER', 'EMAIL_PASS']) {
+          requireValue(key);
+        }
+        const port = Number(env.EMAIL_PORT);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          issues.push('EMAIL_PORT must be a valid SMTP port');
+        }
+        if (env.EMAIL_SECURE !== 'true' && env.EMAIL_SECURE !== 'false') {
+          issues.push('EMAIL_SECURE must be exactly true or false');
+        }
+        break;
       }
-      break;
-    default:
-      issues.push('EMAIL_PROVIDER must be resend, nodemailer or ses in SupDance SaaS mode');
+      case 'ses':
+        requireValue('SES_REGION');
+        if (!!env.SES_ACCESS_KEY?.trim() !== !!env.SES_SECRET_ACCESS_KEY?.trim()) {
+          issues.push('Explicit SES access credentials must be supplied as a pair');
+        }
+        break;
+      default:
+        issues.push('EMAIL_PROVIDER must be resend, nodemailer or ses in SupDance SaaS mode');
+    }
   }
 
   // Upstream treats any non-empty NOT_SECURED value (including "false") as
@@ -289,7 +358,7 @@ export function getSupdanceSaasConfigurationIssues(
       issues.push(
         'SUPDANCE_MANAGED_PROVIDERS contains an unsupported provider identifier'
       );
-    } else if (!hasCredentialSet(provider, env)) {
+    } else if (!usesStoredChannelConfig(env) && !hasCredentialSet(provider, env)) {
       const alternatives = supdanceManagedProviderCredentials[provider]
         .map((keys) => keys.join(' + '))
         .join(' or ');
@@ -298,6 +367,16 @@ export function getSupdanceSaasConfigurationIssues(
   }
 
   return issues;
+}
+
+export function getPublicChannelAvailability(env: SupdanceSaasEnvironment = process.env) {
+  const channels = isSupdanceSaasEnabled(env) ? getSupdanceConnectableProviders(env) : [];
+  return {
+    environment: usesStoredChannelConfig(env) ? env.SUPDANCE_CONFIG_ENVIRONMENT : null,
+    channels,
+    acceptingCustomers: env.SUPDANCE_CONFIG_SETUP !== 'true' && channels.length > 0 &&
+      getSupdanceSaasConfigurationIssues(env).length === 0,
+  };
 }
 
 export function assertSupdanceSaasConfiguration(

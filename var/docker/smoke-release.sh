@@ -48,21 +48,14 @@ STORAGE_PROVIDER=local
 UPLOAD_DIRECTORY=/uploads
 NEXT_PUBLIC_UPLOAD_DIRECTORY=/uploads
 SUPDANCE_SAAS_MODE=true
+SUPDANCE_CONFIG_ENVIRONMENT=test
+SUPDANCE_CONFIG_SETUP=true
+DISABLE_REGISTRATION=true
 SUPDANCE_DURABLE_SCHEDULING=true
-SUPDANCE_SUPPORT_EMAIL=support@example.test
-SUPDANCE_TERMS_URL=https://fixture.example.test/terms
-SUPDANCE_PRIVACY_URL=https://fixture.example.test/privacy
 SUPDANCE_SOURCE_URL=https://github.com/Blacklake-Go/go
 JWT_SECRET=$(openssl rand -hex 32)
 ENCRYPTION_PROVIDER=local
 ENCRYPTION_KEY=$(openssl rand -base64 32)
-EMAIL_PROVIDER=resend
-EMAIL_FROM_ADDRESS=login@example.test
-EMAIL_FROM_NAME=Image fixture
-RESEND_API_KEY=re_fixture
-STRIPE_PUBLISHABLE_KEY=pk_test_fixture
-STRIPE_SECRET_KEY=sk_test_fixture
-STRIPE_SIGNING_KEY=whsec_fixture
 ENV
 
 smoke_script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -72,7 +65,8 @@ wait_for_runtime() {
     if docker exec "$prefix-app" node -e '
       const pages = [
         [5000, "/pricing?period=YEARLY", "SupDance GO"],
-        [5000, "/api/auth/can-register", "\"register\":"],
+        [5000, "/api/auth/can-register", "\"register\":false"],
+        [5000, "/api/public/channel-availability", "\"acceptingCustomers\":false"],
         [3002, "/health/status", "\"status\":\"ok\""],
       ];
       Promise.all(pages.map(async ([port, path, expected]) => {

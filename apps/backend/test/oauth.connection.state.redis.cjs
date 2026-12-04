@@ -1,10 +1,12 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 
-assert.equal(process.env.REDIS_URL, 'redis://127.0.0.1:6379');
+const fixtureRedis = process.env.SUPDANCE_TEST_REDIS_URL || 'redis://127.0.0.1:6379';
+assert.match(fixtureRedis, /^redis:\/\/127\.0\.0\.1:\d+$/);
+assert.equal(process.env.REDIS_URL, fixtureRedis);
 assert.equal(process.env.JWT_SECRET, 'supdance-oauth-state-isolated-fixture');
 
-const backend = '/app/apps/backend/dist/';
+const backend = require('node:path').resolve(__dirname, '../dist') + '/';
 const library = backend + 'libraries/nestjs-libraries/src/';
 const { ioRedis } = require(library + 'redis/redis.service');
 const {

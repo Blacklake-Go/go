@@ -1,3 +1,4 @@
+import { readChannelCredentials, channelCredentialEnvironment, supportsStoredXRefresh } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import { TweetV2, TwitterApi } from 'twitter-api-v2';
 import { createHmac, randomBytes } from 'crypto';
 import { parseFragment } from 'parse5';
@@ -88,9 +89,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   isBetweenSteps = false;
   scopes = [] as string[];
   get refreshCron() {
-    return Boolean(
-      process.env.X_OAUTH2_CLIENT_ID && process.env.X_OAUTH2_CLIENT_SECRET
-    );
+    return supportsStoredXRefresh();
   }
   stripLinks = () => !!process.env.STRIP_LINKS_FROM_X_POSTS;
   // X rate limits are per user (300 posts / 3 hours), not per app, so the cap
@@ -432,9 +431,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     );
   }
 
-  private getOAuth2Client() {
-    const clientId = process.env.X_OAUTH2_CLIENT_ID;
-    const clientSecret = process.env.X_OAUTH2_CLIENT_SECRET;
+  private getOAuth2Client(app: Awaited<ReturnType<typeof readChannelCredentials>>) {
+    const clientId = app.X_OAUTH2_CLIENT_ID;
+    const clientSecret = app.X_OAUTH2_CLIENT_SECRET;
     if (!clientId || !clientSecret) {
       throw new Error('X OAuth 2.0 requires both a client ID and client secret');
     }
@@ -446,7 +445,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       return { id: '', name: '', username: '', accessToken: '' };
     }
 
-    const tokens = await this.getOAuth2Client().refreshOAuth2Token(refreshToken);
+    const tokens = await this.getOAuth2Client(await readChannelCredentials('x')).refreshOAuth2Token(refreshToken);
     return {
       id: '',
       name: '',
@@ -458,17 +457,18 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
-    if (process.env.X_OAUTH2_CLIENT_ID || process.env.X_OAUTH2_CLIENT_SECRET) {
+    const appCredentials = await readChannelCredentials('x', true);
+    if (appCredentials.X_OAUTH2_CLIENT_ID || appCredentials.X_OAUTH2_CLIENT_SECRET) {
       const { url, codeVerifier, state } =
-        this.getOAuth2Client().generateOAuth2AuthLink(this.callbackUrl, {
+        this.getOAuth2Client(appCredentials).generateOAuth2AuthLink(this.callbackUrl, {
           scope: X_OAUTH2_SCOPES,
         });
       return { url, codeVerifier: X_OAUTH2_PREFIX + codeVerifier, state };
     }
 
     const client = new TwitterApi({
-      appKey: process.env.X_API_KEY!,
-      appSecret: process.env.X_API_SECRET!,
+      appKey: appCredentials.X_API_KEY!,
+      appSecret: appCredentials.X_API_SECRET!,
     });
     const { url, oauth_token, oauth_token_secret } =
       await client.generateAuthLink(this.callbackUrl, {
@@ -529,7 +529,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   }
 
   private async exchangeOAuth2(code: string, codeVerifier: string) {
-    const tokens = await this.getOAuth2Client().loginWithOAuth2({
+    const tokens = await this.getOAuth2Client(await readChannelCredentials('x')).loginWithOAuth2({
       code,
       codeVerifier,
       redirectUri: this.callbackUrl,
@@ -565,8 +565,8 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     const [accessToken, accessSecret] = token.split(':');
     return new TwitterApi({
-      appKey: process.env.X_API_KEY!,
-      appSecret: process.env.X_API_SECRET!,
+      appKey: channelCredentialEnvironment('x').X_API_KEY!,
+      appSecret: channelCredentialEnvironment('x').X_API_SECRET!,
       accessToken,
       accessSecret,
     });
@@ -587,7 +587,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         .replace(/\)/g, '%29');
 
     const params: Record<string, string> = {
-      oauth_consumer_key: process.env.X_API_KEY!,
+      oauth_consumer_key: channelCredentialEnvironment('x').X_API_KEY!,
       oauth_nonce: randomBytes(16).toString('hex'),
       oauth_signature_method: 'HMAC-SHA1',
       oauth_timestamp: String(Math.floor(Date.now() / 1000)),
@@ -606,7 +606,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       pct(paramString),
     ].join('&');
 
-    const signingKey = `${pct(process.env.X_API_SECRET!)}&${pct(accessSecret)}`;
+    const signingKey = `${pct(channelCredentialEnvironment('x').X_API_SECRET!)}&${pct(accessSecret)}`;
     params.oauth_signature = createHmac('sha1', signingKey)
       .update(baseString)
       .digest('base64');

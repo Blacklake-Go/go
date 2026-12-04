@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -298,9 +299,10 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('tiktok');
     const value = {
-      client_key: process.env.TIKTOK_CLIENT_ID!,
-      client_secret: process.env.TIKTOK_CLIENT_SECRET!,
+      client_key: appCredentials.TIKTOK_CLIENT_ID!,
+      client_secret: appCredentials.TIKTOK_CLIENT_SECRET!,
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
     };
@@ -343,12 +345,13 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('tiktok', true);
     const state = makeSecureId(16);
 
     return {
       url:
         'https://www.tiktok.com/v2/auth/authorize/' +
-        `?client_key=${process.env.TIKTOK_CLIENT_ID}` +
+        `?client_key=${appCredentials.TIKTOK_CLIENT_ID}` +
         `&redirect_uri=${encodeURIComponent(
           `${
             process?.env?.FRONTEND_URL?.indexOf('https') === -1
@@ -369,9 +372,10 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('tiktok');
     const value = {
-      client_key: process.env.TIKTOK_CLIENT_ID!,
-      client_secret: process.env.TIKTOK_CLIENT_SECRET!,
+      client_key: appCredentials.TIKTOK_CLIENT_ID!,
+      client_secret: appCredentials.TIKTOK_CLIENT_SECRET!,
       code: params.code,
       grant_type: 'authorization_code',
       code_verifier: params.codeVerifier,

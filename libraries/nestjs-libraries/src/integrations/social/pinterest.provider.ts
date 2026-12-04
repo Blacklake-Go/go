@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -178,13 +179,14 @@ export class PinterestProvider
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('pinterest');
     const { access_token, expires_in } = await (
       await fetch('https://api.pinterest.com/v5/oauth/token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Authorization: `Basic ${Buffer.from(
-            `${process.env.PINTEREST_CLIENT_ID}:${process.env.PINTEREST_CLIENT_SECRET}`
+            `${appCredentials.PINTEREST_CLIENT_ID}:${appCredentials.PINTEREST_CLIENT_SECRET}`
           ).toString('base64')}`,
         },
         body: new URLSearchParams({
@@ -217,10 +219,11 @@ export class PinterestProvider
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('pinterest', true);
     const state = makeSecureId(6);
     return {
       url: `https://www.pinterest.com/oauth/?client_id=${
-        process.env.PINTEREST_CLIENT_ID
+        appCredentials.PINTEREST_CLIENT_ID
       }&redirect_uri=${encodeURIComponent(
         `${process.env.FRONTEND_URL}/integrations/social/pinterest`
       )}&response_type=code&scope=${encodeURIComponent(
@@ -236,13 +239,14 @@ export class PinterestProvider
     codeVerifier: string;
     refresh: string;
   }) {
+    const appCredentials = await readChannelCredentials('pinterest');
     const { access_token, refresh_token, expires_in, scope } = await (
       await fetch('https://api.pinterest.com/v5/oauth/token', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Authorization: `Basic ${Buffer.from(
-            `${process.env.PINTEREST_CLIENT_ID}:${process.env.PINTEREST_CLIENT_SECRET}`
+            `${appCredentials.PINTEREST_CLIENT_ID}:${appCredentials.PINTEREST_CLIENT_SECRET}`
           ).toString('base64')}`,
         },
         body: new URLSearchParams({

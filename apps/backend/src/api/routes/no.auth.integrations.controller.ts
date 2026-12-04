@@ -27,7 +27,7 @@ import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/o
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
-import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { isSupdanceSaasEnabled, requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import {
   clearPageSelection,
   consumeOAuthState,
@@ -90,6 +90,11 @@ export class NoAuthIntegrationsController {
     const org = await this._organizationService.getOrgById(organizationId);
     if (!org || org.deletedAt) {
       throw new HttpException('Organization not found', 404);
+    }
+    if (isSupdanceSaasEnabled() && integration === 'youtube') {
+      await this._integrationService.assertHostedConnectionConsent(
+        integration, organizationId, connection.hostedConsentId
+      );
     }
 
     // the login that did a reconnect, the channel's root moves to it
@@ -206,7 +211,7 @@ export class NoAuthIntegrationsController {
     }
 
     if (
-      process.env.STRIPE_PUBLISHABLE_KEY &&
+      requiresSubscriptionLimits() &&
       org.isTrailing &&
       (await this._integrationService.checkPreviousConnections(
         org.id,
@@ -459,12 +464,14 @@ export class NoAuthIntegrationsController {
   @UseGuards(ThrottlerRealIpGuard)
   @Throttle({ default: { limit: 30, ttl: 3600000 } })
   @Post('/public/connect/:token')
-  async startConnectLink(@Param('token') token: string) {
+  async startConnectLink(
+    @Param('token') token: string,
+    @Body('acceptedPolicy') acceptedPolicy?: unknown
+  ) {
     // There is no org on the request for @CheckPolicies, and the link can be
     // older than the last channel the plan allows (or come from the MCP)
-    const org = await this._organizationService.getOrgById(
-      await this._integrationService.getConnectLinkOrganization(token)
-    );
+    const context = await this._integrationService.getConnectLinkContext(token);
+    const org = await this._organizationService.getOrgById(context.org);
     if (!org || org.deletedAt) {
       throw new HttpException(
         'This connection link expired, please ask for a new one',
@@ -476,7 +483,8 @@ export class NoAuthIntegrationsController {
       org.id,
       org.createdAt,
       'USER',
-      [[AuthorizationActions.Create, Sections.CHANNEL]]
+      [[AuthorizationActions.Create, Sections.CHANNEL]],
+      context.refresh
     );
     if (!ability.can(AuthorizationActions.Create, Sections.CHANNEL)) {
       throw new HttpException(
@@ -485,7 +493,7 @@ export class NoAuthIntegrationsController {
       );
     }
 
-    return this._integrationService.startConnectLink(token);
+    return this._integrationService.startConnectLink(token, acceptedPolicy);
   }
 
   @Post('/extension-refresh')

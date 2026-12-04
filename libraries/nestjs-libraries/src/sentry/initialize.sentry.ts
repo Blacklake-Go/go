@@ -1,5 +1,6 @@
 import * as Sentry from '@sentry/nestjs';
 import { nodeProfilingIntegration } from '@sentry/profiling-node';
+import { supdanceManagedProviderCredentials } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { capitalize } from 'lodash';
 
 export const setSentryUserContext = (params: {
@@ -33,7 +34,8 @@ export const setSentryUserContext = (params: {
 // A recorded query string can start with the parameter and can be encoded,
 // a token response is JSON, and JSON logged inside an object arrives escaped.
 const secretNames =
-  'access_token|refresh_token|client_secret|fb_exchange_token|input_token|hub\\.verify_token';
+  Object.values(supdanceManagedProviderCredentials).flat(2).join('|') +
+  '|stripe_secret_key|stripe_signing_key|previousSigner|access_token|refresh_token|client_secret|fb_exchange_token|input_token|hub\\.verify_token';
 const secretParams = new RegExp(
   String.raw`((?:^|[?&\s/#;"]|%3[Ff]|%26)(?:${secretNames})(?:=|%3[Dd]))(?:[^&#\s"'%\\]|%(?!2[36])[0-9A-Fa-f]{2})*`,
   'gi'
@@ -64,6 +66,7 @@ export const scrubSecrets = <T>(
   }
   if (typeof value === 'string') {
     return value
+      .replace(/(?:sk|rk)_(?:live|test)_[A-Za-z0-9]+|whsec_[A-Za-z0-9]+/g, '[Filtered]')
       .replace(secretParams, '$1[Filtered]')
       .replace(secretJson, '$1[Filtered]') as T;
   }

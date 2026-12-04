@@ -23,7 +23,6 @@ import { ShowLinkedinCompany } from '@gitroom/frontend/components/launches/helpe
 import { MediaSettingsLayout } from '@gitroom/frontend/components/launches/helpers/media.settings.component';
 import { Toaster } from '@gitroom/react/toaster/toaster';
 import { ShowPostSelector } from '@gitroom/frontend/components/post-url-selector/post.url.selector';
-import { NewSubscription } from '@gitroom/frontend/components/layout/new.subscription';
 import { Support } from '@gitroom/frontend/components/layout/support';
 import { ContinueProvider } from '@gitroom/frontend/components/layout/continue.provider';
 import { ContextWrapper } from '@gitroom/frontend/components/layout/user.context';
@@ -41,14 +40,14 @@ import { StreakComponent } from '@gitroom/frontend/components/layout/streak.comp
 import { PreConditionComponent } from '@gitroom/frontend/components/layout/pre-condition.component';
 import { AttachToFeedbackIcon } from '@gitroom/frontend/components/new-layout/sentry.feedback.component';
 import { FirstBillingComponent } from '@gitroom/frontend/components/billing/first.billing.component';
-import { TrialTracker } from '@gitroom/frontend/components/layout/gtm.component';
+import { BillingHistory } from '@gitroom/frontend/components/billing/billing.history.component';
 import { setSentryUser } from '@gitroom/react/sentry/initialize.sentry.client';
 import { setUserTimezone } from '@gitroom/frontend/components/layout/set.timezone';
 
 export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   const fetch = useFetch();
 
-  const { backendUrl, billingEnabled, isGeneral } = useVariables();
+  const { backendUrl, billingEnabled, isGeneral, supdanceSaas } = useVariables();
 
   // Feedback icon component attaches Sentry feedback to a top-bar icon when DSN is present
   const searchParams = useSearchParams();
@@ -77,6 +76,8 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   }, [user]);
 
   if (!user) return null;
+  const billingReturn = supdanceSaas && pathname === '/billing' &&
+    (searchParams.get('view') === 'history' || searchParams.get('cancel') === 'true');
 
   return (
     <ContextWrapper user={user}>
@@ -89,14 +90,12 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
         <MantineWrapper>
           <ToolTip />
           <Toaster />
-          <TrialTracker />
-          <CheckPayment check={searchParams.get('check') || ''} mutate={mutate}>
+          <CheckPayment check={(!supdanceSaas || pathname === '/launches') ? searchParams.get('check') || '' : ''} mutate={mutate}>
             <ShowMediaBoxModal />
             <ShowLinkedinCompany />
             <MediaSettingsLayout />
             <ShowPostSelector />
             <PreConditionComponent />
-            <NewSubscription />
             <ContinueProvider />
             <div
               className={clsx(
@@ -105,7 +104,20 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
               )}
             >
               <div>{user?.admin ? <Impersonate /> : <div />}</div>
-              {user.tier === 'FREE' && isGeneral && billingEnabled ? (
+              {billingReturn ? (
+                <main className="mx-auto w-full max-w-5xl space-y-4 p-4">
+                  {searchParams.get('view') === 'history' ? <>
+                    <h1 className="text-2xl font-semibold">账单记录</h1>
+                    {user.role === 'USER' ? <p>请联系本工作区管理员查看账单。</p> : <BillingHistory standalone />}
+                  </> : <>
+                    <h1 className="text-2xl font-semibold">已退出结账</h1>
+                    <p>本次返回不会创建新订单。若已付款，请先核对账单记录。</p>
+                    {user.role !== 'USER' && <a className="inline-block underline" href="/billing?view=history">查看账单记录</a>}
+                  </>}
+                  <nav className="flex gap-4"><a className="underline" href="/launches">返回工作区</a>
+                    <a className="underline" href={searchParams.get('period') === 'YEARLY' ? '/pricing?period=YEARLY' : '/pricing'}>查看订阅方案</a></nav>
+                </main>
+              ) : user.tier === 'FREE' && isGeneral && billingEnabled ? (
                 <FirstBillingComponent />
               ) : (
                 <>

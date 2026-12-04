@@ -1,3 +1,4 @@
+import { requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { HttpException, Injectable } from '@nestjs/common';
 import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
@@ -96,6 +97,10 @@ export class OrganizationService {
     return this._organizationRepository.getLastPublishDate(organizationId);
   }
 
+  getHostedBillingOwner(customerId: string) {
+    return this._organizationRepository.getHostedBillingOwner(customerId);
+  }
+
   getOrgByCustomerId(customerId: string) {
     return this._organizationRepository.getOrgByCustomerId(customerId);
   }
@@ -130,7 +135,7 @@ export class OrganizationService {
     const tier =
       // @ts-ignore
       org?.subscription?.subscriptionTier ||
-      (!process.env.STRIPE_PUBLISHABLE_KEY ? 'ULTIMATE' : 'FREE');
+      (!requiresSubscriptionLimits() ? 'ULTIMATE' : 'FREE');
 
     if (!pricing[tier].team_members) {
       throw new HttpException(

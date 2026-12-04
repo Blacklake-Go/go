@@ -24,6 +24,7 @@ export const InvoicesComponent: FC = () => {
 
 const InvoicesIcon: FC = () => {
   const { openModal } = useModals();
+  const { supdanceSaas } = useVariables();
   const { data } = useInvoices();
   const t = useT();
 
@@ -35,7 +36,7 @@ const InvoicesIcon: FC = () => {
     });
   }, []);
 
-  if (!data?.some((invoice) => invoice.amount >= MIN_AMOUNT)) {
+  if (!data?.some((invoice) => supdanceSaas || invoice.amount >= MIN_AMOUNT)) {
     return null;
   }
 

@@ -1,3 +1,4 @@
+import { requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { Ability, AbilityBuilder, AbilityClass } from '@casl/ability';
 import { Injectable } from '@nestjs/common';
 import { pricing } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
@@ -24,7 +25,7 @@ export class PermissionsService {
 
     const tier =
       subscription?.subscriptionTier ||
-      (!process.env.STRIPE_PUBLISHABLE_KEY ? 'PRO' : 'FREE');
+      (!requiresSubscriptionLimits() ? 'PRO' : 'FREE');
 
     const { channel, ...all } = pricing[tier];
     return {
@@ -39,7 +40,7 @@ export class PermissionsService {
   // how many more channels the plan takes, counted like the CHANNEL check
   // below; undefined when there is no limit
   async channelsLeft(orgId: string) {
-    if (!process.env.STRIPE_PUBLISHABLE_KEY) {
+    if (!requiresSubscriptionLimits()) {
       return undefined;
     }
     const { subscription, options } = await this.getPackageOptions(orgId);
@@ -64,7 +65,7 @@ export class PermissionsService {
 
     if (
       requestedPermission.length === 0 ||
-      !process.env.STRIPE_PUBLISHABLE_KEY
+      !requiresSubscriptionLimits()
     ) {
       for (const [action, section] of requestedPermission) {
         can(action, section);

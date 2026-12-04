@@ -12,6 +12,7 @@ interface ConnectLinkDetails {
   identifier: string;
   name: string;
   redirectTo?: string;
+  consent?: { version: string; privacyUrl: string; termsUrl: string };
 }
 
 const useConnectLink = (token: string) => {
@@ -69,14 +70,22 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
   const [submitting, setSubmitting] = useState(false);
   const [failed, setFailed] = useState(false);
   const [failedMessage, setFailedMessage] = useState('');
+  const [acceptedPolicy, setAcceptedPolicy] = useState('');
+  const consent = data?.consent;
+  const needsConsent = !!consent && consent.version !== acceptedPolicy;
 
   const connect = useCallback(async () => {
+    if (needsConsent) return;
     setSubmitting(true);
     setFailed(false);
     setFailedMessage('');
     try {
       const response = await fetch(`/integrations/public/connect/${token}`, {
         method: 'POST',
+        ...(consent ? {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ acceptedPolicy }),
+        } : {}),
       });
       const { url, message } = await response.json();
       if (!response.ok || !url) {
@@ -93,7 +102,7 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
       // an expired link shows the expired screen instead
       mutate();
     }
-  }, [token]);
+  }, [token, consent, acceptedPolicy, needsConsent, fetch, mutate]);
 
   if (isLoading) {
     return (
@@ -153,9 +162,9 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
             <div className="absolute inset-0 bg-[radial-gradient(rgba(255,255,255,0.22)_1px,transparent_1px)] bg-[length:7px_7px]" />
             <div className="relative w-[72px] h-[72px] rounded-[18px] bg-[#0B0A0A] border-[2px] border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-center justify-center">
               <img
-                src="/postiz.svg"
-                alt="Postiz"
-                className="w-[40px] h-[44px]"
+                src={consent ? '/supdance-go.svg' : '/postiz.svg'}
+                alt={consent ? 'Supdance Go' : 'Postiz'}
+                className="w-[40px] h-[44px] object-contain"
               />
             </div>
             <div className="relative w-[36px] h-[36px] rounded-[10px] bg-[#1A1919] border border-[#2A2929] flex items-center justify-center">
@@ -185,7 +194,7 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
 
           <div className="p-[32px] flex flex-col gap-[24px]">
             <h1 className="text-[24px] leading-[32px] font-semibold text-center">
-              {t(
+              {consent ? t('connect_youtube_supdance', 'Connect YouTube to Supdance Go') : t(
                 'connect_link_title',
                 'Postiz wants to connect to your {{platform}}',
                 values
@@ -206,7 +215,10 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
               <Row
                 icon={<path d="M13 3L5 13.5h6L10 21l8-10.5h-6L13 3z" />}
               >
-                {t(
+                {consent ? t(
+                  'connect_youtube_supdance_publish',
+                  'Supdance Go can schedule and publish YouTube posts on your behalf.'
+                ) : t(
                   'connect_link_automate',
                   'Postiz will automate your {{platform}} account: it can schedule and publish posts on your behalf',
                   values
@@ -221,7 +233,10 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
                   </>
                 }
               >
-                {t(
+                {consent ? t(
+                  'connect_youtube_supdance_workspace',
+                  'Your YouTube channel will be connected to a Supdance Go workspace.'
+                ) : t(
                   'connect_link_system',
                   'Everything goes through the Postiz system: your account is added to a Postiz workspace and managed from there'
                 )}
@@ -236,11 +251,13 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
                     </>
                   }
                 >
-                  {t(
-                    'connect_link_redirect',
-                    'When you are done you will be sent to {{site}}, a website outside of Postiz',
-                    values
-                  )}
+                  {consent
+                    ? t('connect_youtube_redirect', 'After connecting, you will be sent to {{site}}.', values)
+                    : t(
+                        'connect_link_redirect',
+                        'When you are done you will be sent to {{site}}, a website outside of Postiz',
+                        values
+                      )}
                 </Row>
               )}
             </div>
@@ -254,9 +271,33 @@ export const ConnectLink: FC<{ token: string }> = ({ token }) => {
             </div>
 
             <div className="flex flex-col gap-[12px]">
+              {consent && (
+                <div className="flex flex-col gap-[8px] text-[14px]">
+                  <div className="flex flex-wrap gap-x-[12px] gap-y-[4px]">
+                    <a href={consent.privacyUrl} target="_blank" rel="noreferrer" className="underline">
+                      {t('privacy_policy', 'Privacy Policy')}
+                    </a>
+                    <a href={consent.termsUrl} target="_blank" rel="noreferrer" className="underline">
+                      {t('terms_of_service', 'Terms of Service')}
+                    </a>
+                    <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer" className="underline">
+                      {t('youtube_terms', 'YouTube Terms of Service')}
+                    </a>
+                  </div>
+                  <label className="flex items-start gap-[8px]">
+                    <input
+                      type="checkbox"
+                      className="mt-[4px]"
+                      checked={!needsConsent}
+                      onChange={(event) => setAcceptedPolicy(event.target.checked ? consent.version : '')}
+                    />
+                    {t('accept_supdance_youtube_policies', 'I agree to the Supdance Go Privacy Policy and Terms of Service, and to the YouTube Terms of Service.')}
+                  </label>
+                </div>
+              )}
               <button
                 onClick={connect}
-                disabled={submitting}
+                disabled={submitting || needsConsent}
                 className="bg-[#612BD3] hover:bg-[#7B3FF2] disabled:opacity-50 text-white rounded-[8px] py-[12px] px-[16px] text-[14px] font-semibold transition-colors"
               >
                 {submitting

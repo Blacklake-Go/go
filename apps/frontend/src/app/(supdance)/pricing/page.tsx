@@ -26,7 +26,7 @@ export default async function PricingPage({
   const query = await searchParams;
   return (
     <SupdancePricingPage
-      {...getSupdancePublicConfig()}
+      {...await getSupdancePublicConfig()}
       plans={SUPDANCE_PLAN_IDS.map((id) => ({
         ...pricing[id],
         id,

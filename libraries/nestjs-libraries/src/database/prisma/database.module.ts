@@ -1,3 +1,6 @@
+import { StripeBillingReviewService } from '../../services/payment/stripe-billing-review.service';
+import { StripeMerchantConfigService } from '../../services/payment/stripe-merchant-config.service';
+import { ChannelConfigService } from '../../services/channel-config.service';
 import { Global, Module } from '@nestjs/common';
 import { PrismaRepository, PrismaService, PrismaTransaction } from './prisma.service';
 import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
@@ -17,6 +20,7 @@ import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media
 import { NotificationsRepository } from '@gitroom/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@gitroom/nestjs-libraries/services/email.service';
 import { EncryptionService } from '@gitroom/nestjs-libraries/services/encryption.service';
+import { StripeWebhookInbox } from '../../services/payment/stripe-webhook-inbox.service';
 import { StripeService } from '@gitroom/nestjs-libraries/services/stripe.service';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 import { PaymentProviderManager } from '@gitroom/nestjs-libraries/services/payment/payment.provider.manager';
@@ -82,6 +86,8 @@ import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/adm
     IntegrationRepository,
     PostsService,
     PostsRepository,
+    StripeWebhookInbox,
+    StripeBillingReviewService,
     StripeService,
     PaymentService,
     PaymentProviderManager,
@@ -109,6 +115,8 @@ import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/adm
     FalService,
     EmailService,
     EncryptionService,
+    ChannelConfigService,
+    StripeMerchantConfigService,
     TrackService,
     PixelProviderManager,
     FacebookPixelProvider,

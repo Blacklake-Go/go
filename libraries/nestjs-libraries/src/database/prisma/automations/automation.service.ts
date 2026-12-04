@@ -1,3 +1,4 @@
+import { requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { HttpException, Injectable } from '@nestjs/common';
 import { Integration, Prisma } from '@prisma/client';
 import { TemporalService } from 'nestjs-temporal-core';
@@ -406,7 +407,7 @@ export class AutomationService {
   }
 
   async hasAutomationsPlan(orgId: string) {
-    if (!process.env.STRIPE_PUBLISHABLE_KEY) {
+    if (!requiresSubscriptionLimits()) {
       return true;
     }
 
@@ -415,7 +416,7 @@ export class AutomationService {
 
   // The people this month can still reach, Infinity without billing
   async runsQuota(orgId: string) {
-    if (!process.env.STRIPE_PUBLISHABLE_KEY) {
+    if (!requiresSubscriptionLimits()) {
       return Infinity;
     }
 

@@ -16,7 +16,12 @@ import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/n
 import dayjs from 'dayjs';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
-import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import {
+  getHostedYouTubePolicy,
+  isSupdanceSaasEnabled,
+  requiresSubscriptionLimits,
+} from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { registerOAuthState } from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
 import { automationsEnabled } from '@gitroom/helpers/utils/automations.enabled';
 import {
@@ -31,7 +36,7 @@ import utc from 'dayjs/plugin/utc';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { TemporalService } from 'nestjs-temporal-core';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { ApplicationFailure } from '@temporalio/common';
 import {
   EncryptionService,
@@ -51,7 +56,8 @@ export class IntegrationService {
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
     private _temporalService: TemporalService,
-    private _encryptionService: EncryptionService
+    private _encryptionService: EncryptionService,
+    private _hostedChannelConsent: PrismaRepository<'hostedChannelConsent'>
   ) {}
 
   async changeActiveCron(orgId: string) {
@@ -457,11 +463,31 @@ export class IntegrationService {
     return this._integrationRepository.refreshNeeded(org, id);
   }
 
-  readRefreshSnapshot(integration: Integration, sharedLogin = false) {
+  readRefreshSnapshot(integration: Integration, sharedLogin = false, includeDisabled = false) {
     return this._integrationRepository.readRefreshSnapshot(
       integration,
-      sharedLogin
+      sharedLogin,
+      includeDisabled
     );
+  }
+
+  purgeInvalidHostedYouTubeAuthorization(snapshot: IntegrationRefreshSnapshot) {
+    return this._integrationRepository.purgeInvalidHostedYouTubeAuthorization(snapshot);
+  }
+
+  async auditHostedYouTubeAuthorizations(afterId?: string) {
+    if (!isSupdanceSaasEnabled()) return { failed: 0 };
+
+    const batch = await this._integrationRepository.findYouTubeAuthorizationBatch(afterId);
+    let failed = 0;
+    for (const row of batch) {
+      try {
+        await this._refreshIntegrationService.refresh(await this.decryptTokens(row), '', true);
+      } catch {
+        failed++;
+      }
+    }
+    return { nextId: batch[batch.length - 1]?.id, failed };
   }
 
   saveRefreshedCredentials(
@@ -501,7 +527,7 @@ export class IntegrationService {
       await this._integrationRepository.getIntegrationsList(org)
     ).filter((f) => !f.disabled);
     if (
-      !!process.env.STRIPE_PUBLISHABLE_KEY &&
+      requiresSubscriptionLimits() &&
       integrations.length >= totalChannels
     ) {
       throw new Error('You have reached the maximum number of channels');
@@ -510,11 +536,30 @@ export class IntegrationService {
     return this._integrationRepository.enableChannel(org, id);
   }
 
-  async getPostsForChannel(org: string, id: string) {
-    return this._integrationRepository.getPostsForChannel(org, id);
-  }
+  async deleteChannel(
+    org: string,
+    id: string,
+    deletePost: (group: string) => Promise<unknown>
+  ) {
+    if (isSupdanceSaasEnabled()) {
+      const disconnected = await this._integrationRepository.disconnectHostedYouTube(
+        org,
+        id,
+        async (token) => {
+          const youtube = this._integrationManager.getSocialIntegration('youtube');
+          if (!youtube?.revokeAuthorization) {
+            throw new HttpException('Google revocation is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
+          }
+          await youtube.revokeAuthorization(token);
+        }
+      );
+      if (disconnected) return disconnected;
+    }
 
-  async deleteChannel(org: string, id: string) {
+    const posts = await this._integrationRepository.getPostsForChannel(org, id);
+    for (const { group } of posts) {
+      void deletePost(group).catch(() => {});
+    }
     return this._integrationRepository.deleteChannel(org, id);
   }
 
@@ -739,7 +784,13 @@ export class IntegrationService {
   async createConnectLink(
     org: string,
     integration: string,
-    redirectUrl?: string
+    redirectUrl?: string,
+    context: {
+      refresh?: string;
+      onboarding?: boolean;
+      webhookUrl?: string;
+      allowNativeReturn?: boolean;
+    } = {}
   ) {
     if (
       !this._integrationManager
@@ -761,6 +812,8 @@ export class IntegrationService {
       );
     }
 
+    this.hostedYouTubeConsent(integration);
+    const nativeReturn = context.allowNativeReturn && redirectUrl === 'postiz://integrations';
     const token = randomBytes(32).toString('hex');
     await ioRedis.set(
       `connectLink:${token}`,
@@ -768,9 +821,12 @@ export class IntegrationService {
         org,
         integration,
         redirectUrl,
-        redirectTo: redirectUrl
+        redirectTo: redirectUrl && !nativeReturn
           ? this.connectLinkRedirectHost(redirectUrl)
           : undefined,
+        refresh: context.refresh,
+        onboarding: context.onboarding,
+        webhookUrl: context.webhookUrl,
       }),
       'EX',
       3600
@@ -807,6 +863,9 @@ export class IntegrationService {
       integration: string;
       redirectUrl?: string;
       redirectTo?: string;
+      refresh?: string;
+      onboarding?: boolean;
+      webhookUrl?: string;
     } | null;
     if (!link) {
       throw new HttpException(
@@ -818,26 +877,64 @@ export class IntegrationService {
   }
 
   // The organization the channel is added to, the controller checks its plan
-  async getConnectLinkOrganization(token: string) {
-    return (await this.loadConnectLink(token)).org;
+  async getConnectLinkContext(token: string) {
+    const { org, refresh } = await this.loadConnectLink(token);
+    return { org, refresh };
   }
 
   // What the page shows: the platform, and where the person ends up afterwards
   async getConnectLink(token: string) {
     const { integration, redirectTo } = await this.loadConnectLink(token);
     const provider = this._integrationManager.getSocialIntegration(integration);
+    const consent = this.hostedYouTubeConsent(integration);
     return {
       identifier: provider.identifier,
       name: provider.name,
       ...(redirectTo ? { redirectTo } : {}),
+      ...(consent ? { consent } : {}),
     };
+  }
+
+  private hostedYouTubeConsent(integration: string) {
+    if (!isSupdanceSaasEnabled() || integration !== 'youtube') return undefined;
+    const policy = getHostedYouTubePolicy();
+    if (!policy) {
+      throw new HttpException('The YouTube privacy policy is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
+    }
+    const version = createHash('sha256')
+      .update(JSON.stringify([policy.revision, policy.privacyUrl, policy.termsUrl]))
+      .digest('hex');
+    return { ...policy, version };
+  }
+
+  async assertHostedConnectionConsent(integration: string, organizationId: string, consentId?: string) {
+    const policy = this.hostedYouTubeConsent(integration);
+    if (!policy) return;
+
+    const consent = consentId && await this._hostedChannelConsent.model.hostedChannelConsent.findFirst({
+      where: {
+        id: consentId,
+        organizationId,
+        provider: integration,
+        policyVersion: policy.revision,
+        privacyUrl: policy.privacyUrl,
+        termsUrl: policy.termsUrl,
+      },
+      select: { id: true },
+    });
+    if (!consent) {
+      throw new HttpException(
+        'Start a new YouTube connection and agree to the current privacy policy',
+        HttpStatus.FORBIDDEN
+      );
+    }
   }
 
   // The person agreed: from here it is the same flow as connecting from the
   // dashboard, the platform sends them back to /integrations/social/:provider.
   // The link stays valid until it expires, so they can come back and try again
-  async startConnectLink(token: string) {
-    const { org, integration, redirectUrl } = await this.loadConnectLink(token);
+  async startConnectLink(token: string, acceptedPolicy?: unknown) {
+    const { org, integration, redirectUrl, refresh, onboarding, webhookUrl } = await this.loadConnectLink(token);
     if (
       isSupdanceSaasEnabled() &&
       (!this._integrationManager
@@ -858,13 +955,35 @@ export class IntegrationService {
       );
     }
 
+    const policy = this.hostedYouTubeConsent(integration);
+    if (policy && acceptedPolicy !== policy.version) {
+      throw new HttpException(
+        'Review and agree to the current privacy policy before continuing',
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
     try {
       const { codeVerifier, state, url } = await provider.generateAuthUrl();
 
+      const consent = policy && await this._hostedChannelConsent.model.hostedChannelConsent.create({
+        data: {
+          organizationId: org,
+          provider: integration,
+          policyVersion: policy.revision,
+          privacyUrl: policy.privacyUrl,
+          termsUrl: policy.termsUrl,
+        },
+        select: { id: true },
+      });
       await registerOAuthState(ioRedis, provider.identifier, state, {
         organizationId: org,
         codeVerifier,
         returnURL: redirectUrl,
+        refresh,
+        onboarding,
+        webhookUrl,
+        hostedConsentId: consent?.id,
       });
 
       return { url };

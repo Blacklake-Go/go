@@ -1945,3 +1945,90 @@ model Announcement {
   color       AnnouncementColor @default(INFO)
   createdAt   DateTime          @default(now())
 }
+
+model HostedChannelConsent {
+  id             String   @id @default(uuid())
+  organizationId String
+  provider       String
+  policyVersion  String
+  privacyUrl     String
+  termsUrl       String
+  acceptedAt     DateTime @default(now())
+
+  @@index([organizationId, provider, acceptedAt])
+}
+
+// Append-only revisions. The last applied revision is the single effective version
+// for this environment and channel, even when newer drafts exist.
+model ChannelConfigRevision {
+  environment String
+  channel     String
+  version     Int
+  action      String
+  actorId     String
+  ciphertext  String
+  fields      String[]
+  sourceVersion Int?
+  createdAt   DateTime @default(now())
+
+  @@id([environment, channel, version])
+}
+
+model PaymentWebhookReceipt {
+  id             String   @id @default(cuid())
+  provider       String
+  environment    String
+  merchantId     String
+  eventId        String
+  eventType      String
+  objectId       String?
+  customerId     String?
+  organizationId String?
+  subscriptionId String?
+  occurredAt     DateTime?
+  receivedAt     DateTime @default(now())
+  status         String
+  attempts       Int      @default(0)
+  nextAttemptAt  DateTime @default(now())
+  finishedAt     DateTime?
+  failureCode    String?
+
+  @@unique([environment, merchantId, provider, eventId])
+  @@index([provider, environment, merchantId, status, nextAttemptAt])
+}
+
+
+model BillingReview {
+  id             String   @id @default(cuid())
+  environment    String
+  merchantId     String
+  organizationId String
+  customerId     String
+  status         String   @default("pending")
+  localPlan      String?
+  merchantPlan   String?
+  subscriptionId String?
+  checkedAt      DateTime?
+  nextCheckAt    DateTime @default(now())
+  leaseUntil     DateTime?
+  revision       Int      @default(0)
+  actions        BillingReviewAction[]
+
+  @@unique([environment, merchantId, organizationId])
+  @@index([environment, merchantId, status, id])
+}
+
+model BillingReviewAction {
+  id         String   @id @default(cuid())
+  reviewId   String
+  review     BillingReview @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  revision   Int
+  actorId    String
+  before     String
+  result     String   @default("started")
+  createdAt  DateTime @default(now())
+  finishedAt DateTime?
+
+  @@unique([reviewId, revision])
+  @@index([createdAt])
+}

@@ -9,6 +9,9 @@ import { HttpForbiddenException } from '@gitroom/nestjs-libraries/services/excep
 import { MastraService } from '@gitroom/nestjs-libraries/chat/mastra.service';
 import { setSentryUserContext } from '@gitroom/nestjs-libraries/sentry/initialize.sentry';
 
+// Only this middleware can attest to an authenticated, non-impersonated session.
+export const signedInPlatformAdmin = Symbol('signedInPlatformAdmin');
+
 export const removeAuth = (res: Response) => {
   res.cookie('auth', '', {
     domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
@@ -143,6 +146,9 @@ export class AuthMiddleware implements NestMiddleware {
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-expect-error
       req.user = user;
+      if (user.isSuperAdmin && !impersonate) {
+        Object.defineProperty(req, signedInPlatformAdmin, { value: user.id });
+      }
 
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-expect-error

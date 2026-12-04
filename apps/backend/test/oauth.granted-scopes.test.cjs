@@ -15,6 +15,7 @@ class SocialAbstract {
   }
 }
 const decorators = {
+  '@gitroom/nestjs-libraries/services/hosted-channel-credentials': { readChannelCredentials: async () => process.env, channelCredentialEnvironment: () => process.env },
   '@gitroom/nestjs-libraries/chat/rules.description.decorator': { Rules: () => () => {} },
   '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator': { DashboardFunction: () => () => {} },
   '@gitroom/nestjs-libraries/integrations/social.abstract': { SocialAbstract, NotEnoughScopes },
@@ -123,4 +124,13 @@ test('the provider grant and token are part of the same storage write', async ()
     assert.deepEqual(JSON.parse(row.scopes), tiktokScopes);
     assert.equal(row.token, 'encrypted-token');
   }
+});
+
+test('Dribbble requires reauthorization without transmitting a refresh credential', async () => {
+  const { DribbbleProvider } = load('integrations/social/dribbble.provider.ts', {
+    '@gitroom/nestjs-libraries/integrations/tool.decorator': { Tool: () => () => {} },
+  });
+  const provider = new DribbbleProvider();
+  provider.fetch = () => assert.fail('must not contact a token endpoint');
+  await assert.rejects(provider.refreshToken('fixture'), /Reconnect/);
 });
