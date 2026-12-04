@@ -51,7 +51,14 @@ function fixture() {
         const completions = [];
         const view = () => new Map([...rows, ...changes]);
         const db = {
-          async $queryRaw(strings, key) {
+          async $queryRaw(strings, key, selection) {
+            if (strings.join('').includes('FOR UPDATE')) {
+              const [group, id] = selection.values;
+              return [...view().values()].filter((row) =>
+                row.organizationId === key && !row.deletedAt &&
+                (row.group === group || row.id === id)
+              );
+            }
             assert.match(strings.join(''), /pg_advisory_xact_lock/);
             const previous = locks.get(key);
             let release;
@@ -108,6 +115,8 @@ function fixture() {
       },
     },
   };
+  repository.findDispatch = async () => null;
+  repository.getPostState = async () => null;
 
   const service = Object.assign(Object.create(PostsService.prototype), {
     _postRepository: repository,

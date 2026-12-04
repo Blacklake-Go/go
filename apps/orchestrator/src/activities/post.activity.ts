@@ -36,6 +36,7 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
 import { EncryptionService } from '@gitroom/nestjs-libraries/services/encryption.service';
+import { PostDispatchClaim } from '@gitroom/helpers/utils/post.dispatch';
 import {
   protectWorkflowIntegration,
   protectWorkflowRefresh,
@@ -131,7 +132,7 @@ export class PostActivity {
     for (const post of list) {
       // the list can be long, the post may have been published since it was loaded
       const current = await this._postService.getPostState(post.id);
-      if (current?.state !== 'QUEUE') {
+      if (current?.state !== 'QUEUE' || current.dispatchRevision) {
         continue;
       }
 
@@ -167,8 +168,40 @@ export class PostActivity {
   }
 
   @ActivityMethod()
-  async updatePost(id: string, postId: string, releaseURL: string) {
-    await this._postService.updatePost(id, postId, releaseURL);
+  async updatePost(id: string, postId: string, releaseURL: string, claim?: PostDispatchClaim) {
+    if (!(await this._postService.updatePost(id, postId, releaseURL, claim))) {
+      throw new BadBody('', '{}', '{}', 'The scheduled post changed before its receipt was saved');
+    }
+  }
+
+  @ActivityMethod()
+  async dispatchScheduledPosts() {
+    return this._postService.dispatchScheduledPosts();
+  }
+
+  @ActivityMethod()
+  async claimScheduledPost(orgId: string, claim: PostDispatchClaim) {
+    return this._postService.claimDispatch(claim.postId, orgId, claim.revision, claim.runId);
+  }
+
+  @ActivityMethod()
+  async finishScheduledPost(orgId: string, claim: PostDispatchClaim, repeatAt?: number) {
+    return this._postService.finishDispatch(
+      claim.postId, orgId, claim.revision, claim.runId, repeatAt
+    );
+  }
+
+  private async assertDispatchIsCurrent(claim?: PostDispatchClaim, legacyPostId?: string) {
+    const legacy = !claim && legacyPostId
+      ? await this._postService.getPostState(legacyPostId)
+      : undefined;
+    const permitted = claim
+      ? await this._postService.canPublishDispatch(claim)
+      : !legacyPostId || (legacy && !legacy.dispatchRevision &&
+        (legacy.state === 'QUEUE' || legacy.state === 'PUBLISHED'));
+    if (!permitted) {
+      throw new BadBody('', '{}', '{}', 'This scheduled post or channel has changed');
+    }
   }
 
   @ActivityMethod()
@@ -246,8 +279,10 @@ export class PostActivity {
     postId: string,
     lastPostId: string | undefined,
     integration: Integration,
-    posts: Post[]
+    posts: Post[],
+    claim?: PostDispatchClaim
   ) {
+    await this.assertDispatchIsCurrent(claim);
     integration = await this._integrationService.decryptTokens(integration);
 
     // kept only for in-flight postWorkflowV108 runs, which set a
@@ -305,8 +340,8 @@ export class PostActivity {
   // finalizePost. Older workflow versions keep calling `postSocial` and get
   // the old blocking behavior.
   @ActivityMethod()
-  async postSocialPending(integration: Integration, posts: Post[]) {
-    return this.postSocialInternal(integration, posts, true);
+  async postSocialPending(integration: Integration, posts: Post[], claim?: PostDispatchClaim) {
+    return this.postSocialInternal(integration, posts, true, claim);
   }
 
   // For the providers with refreshRepeat: a token the platform rejects on the
@@ -412,8 +447,10 @@ export class PostActivity {
   private async postSocialInternal(
     integration: Integration,
     posts: Post[],
-    allowPending: boolean
+    allowPending: boolean,
+    claim?: PostDispatchClaim
   ) {
+    await this.assertDispatchIsCurrent(claim, posts[0]?.id);
     // The channel still holds the account id of the login step: no page was
     // selected, so the platform would reject the post. Thrown as BadBody so
     // every workflow version - frozen once on main - fails the post with this
@@ -574,7 +611,8 @@ export class PostActivity {
   }
 
   @ActivityMethod()
-  async finalizePost(integration: Integration, pendingData: any) {
+  async finalizePost(integration: Integration, pendingData: any, claim?: PostDispatchClaim) {
+    await this.assertDispatchIsCurrent(claim);
     integration = await this._integrationService.decryptTokens(integration);
     const getIntegration = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
@@ -628,8 +666,8 @@ export class PostActivity {
   }
 
   @ActivityMethod()
-  async changeState(id: string, state: State, err?: any, body?: any) {
-    await this._postService.changeState(id, state, err, body);
+  async changeState(id: string, state: State, err?: any, body?: any, claim?: PostDispatchClaim) {
+    await this._postService.changeState(id, state, err, body, claim ?? null);
   }
 
   @ActivityMethod()

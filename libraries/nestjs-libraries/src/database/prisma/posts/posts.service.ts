@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   ValidationPipe,
 } from '@nestjs/common';
@@ -44,6 +45,10 @@ import * as Sentry from '@sentry/nestjs';
 import { TemporalService } from 'nestjs-temporal-core';
 import { TypedSearchAttributes } from '@temporalio/common';
 import {
+  WorkflowExecutionAlreadyStartedError,
+  WorkflowNotFoundError,
+} from '@temporalio/client';
+import {
   organizationId,
   postId as postIdSearchParam,
 } from '@gitroom/nestjs-libraries/temporal/temporal.search.attribute';
@@ -61,6 +66,7 @@ import { postContentPlainText } from '@gitroom/helpers/utils/sanitize.post.conte
 import { CreatePublicCommentDto } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
 import { countLength } from '@gitroom/helpers/utils/count.length';
 import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/automations/automation.service';
+import { PostDispatchClaim } from '@gitroom/helpers/utils/post.dispatch';
 
 type PostWithConditionals = Post & {
   integration?: Integration;
@@ -69,6 +75,7 @@ type PostWithConditionals = Post & {
 
 @Injectable()
 export class PostsService {
+  private readonly logger = new Logger(PostsService.name);
   private storage = UploadFactory.createStorage();
   constructor(
     private _postRepository: PostsRepository,
@@ -90,8 +97,93 @@ export class PostsService {
     return this._postRepository.getPostState(id);
   }
 
-  updatePost(id: string, postId: string, releaseURL: string) {
-    return this._postRepository.updatePost(id, postId, releaseURL);
+  claimDispatch(id: string, orgId: string, revision: string, runId: string) {
+    return this._postRepository.claimDispatch(id, orgId, revision, runId);
+  }
+
+  canPublishDispatch(claim: PostDispatchClaim) {
+    return this._postRepository.canPublishDispatch(claim);
+  }
+
+  finishDispatch(id: string, orgId: string, revision: string, runId: string, repeatAt?: number) {
+    return this._postRepository.finishDispatch(
+      id, orgId, revision, runId, repeatAt === undefined ? undefined : new Date(repeatAt)
+    );
+  }
+
+  async dispatchScheduledPosts() {
+    const pending = await this._postRepository.listPendingDispatches();
+    for (const post of pending) {
+      try {
+        await this.startDispatch(post);
+      } catch (error) {
+        this.logger.warn(`Could not hand off post ${post.id} to Temporal (${error instanceof Error ? error.name : 'Error'})`);
+      }
+    }
+
+    const overdue = await this._postRepository.listOverdueDispatches(new Date());
+    for (const post of overdue) {
+      try {
+        await this.inspectDispatch(post);
+      } catch (error) {
+        this.logger.warn(`Could not verify scheduled post ${post.id} (${error instanceof Error ? error.name : 'Error'})`);
+      }
+    }
+  }
+
+  private async startDispatch(
+    post: NonNullable<Awaited<ReturnType<PostsRepository['findDispatch']>>>
+  ) {
+    const { id, organizationId: orgId, dispatchRevision: revision } = post;
+    const client = this._temporalService.client.getRawClient();
+    try {
+      await client.workflow.start('postWorkflowV116', {
+        workflowId: `post_${id}_${revision}`,
+        taskQueue: 'main',
+        workflowIdConflictPolicy: 'USE_EXISTING',
+        workflowIdReusePolicy: 'REJECT_DUPLICATE',
+        args: [{
+          taskQueue: post.integration.providerIdentifier.split('-')[0].toLowerCase(),
+          postId: id,
+          organizationId: orgId,
+          postNow: post.state === 'PUBLISHED',
+          dispatch: { revision, dueAt: +post.dispatchDueAt },
+        }],
+        typedSearchAttributes: new TypedSearchAttributes([
+          { key: postIdSearchParam, value: id },
+          { key: organizationId, value: orgId },
+        ]),
+      });
+    } catch (error) {
+      if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+      await this.inspectDispatch(post);
+      return;
+    }
+    await this._postRepository.recordDispatchStart(id, orgId, revision);
+  }
+
+  private async inspectDispatch(
+    post: NonNullable<Awaited<ReturnType<PostsRepository['findDispatch']>>>
+  ) {
+    const { id, organizationId: orgId, dispatchRevision: revision } = post;
+    const handle = this._temporalService.client.getRawClient().workflow
+      .getHandle(`post_${id}_${revision}`);
+    try {
+      const execution = await handle.describe();
+      if (execution.status.name === 'RUNNING') {
+        await this._postRepository.recordDispatchStart(id, orgId, revision);
+        return;
+      }
+    } catch (error) {
+      // An RPC outage proves nothing. Only a missing execution can be treated
+      // like a closed run, and the database still decides whether it is safe.
+      if (!(error instanceof WorkflowNotFoundError)) throw error;
+    }
+    await this._postRepository.recoverClosedDispatch(id, orgId, revision);
+  }
+
+  updatePost(id: string, postId: string, releaseURL: string, claim?: PostDispatchClaim) {
+    return this._postRepository.updatePost(id, postId, releaseURL, claim);
   }
 
   updateResolvedRelease(
@@ -1045,6 +1137,15 @@ export class PostsService {
     orgId: string,
     state: State
   ) {
+    const dispatch = await this._postRepository.findDispatch(postId, orgId);
+    if (dispatch) {
+      await this.startDispatch(dispatch);
+      return;
+    }
+    if ((await this._postRepository.getPostState(postId))?.dispatchRevision) {
+      return;
+    }
+
     try {
       const workflows = this._temporalService.client
         .getRawClient()
@@ -1520,8 +1621,8 @@ export class PostsService {
     return this._openaiService.separatePosts(content, len);
   }
 
-  async changeState(id: string, state: State, err?: any, body?: any) {
-    return this._postRepository.changeState(id, state, err, body);
+  async changeState(id: string, state: State, err?: any, body?: any, claim?: PostDispatchClaim | null) {
+    return this._postRepository.changeState(id, state, err, body, claim);
   }
 
   async changePostStatus(
@@ -1535,7 +1636,7 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
-    await this._postRepository.changeState(id, state);
+    await this._postRepository.changeScheduleState(orgId, id, state);
 
     try {
       await this.startWorkflow(
@@ -1556,6 +1657,7 @@ export class PostsService {
     action: 'schedule' | 'update' = 'schedule'
   ) {
     const getPostById = await this._postRepository.getPostById(id, orgId);
+    if (!getPostById) throw new NotFoundException('Post not found');
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
@@ -1563,11 +1665,10 @@ export class PostsService {
       orgId,
       id,
       date,
-      getPostById.state === 'DRAFT',
       action
     );
 
-    if (action === 'schedule') {
+    if (action === 'schedule' || newDate.dispatchDueAt) {
       try {
         await this.startWorkflow(
           getPostById.integration.providerIdentifier
@@ -1575,7 +1676,7 @@ export class PostsService {
             .toLowerCase(),
           getPostById.id,
           orgId,
-          getPostById.state === 'DRAFT' ? 'DRAFT' : 'QUEUE'
+          newDate.state
         );
       } catch (err) {}
     }

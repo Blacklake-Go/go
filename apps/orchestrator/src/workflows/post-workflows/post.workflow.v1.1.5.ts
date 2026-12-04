@@ -7,8 +7,10 @@ import {
   sleep,
   defineSignal,
   setHandler,
+  workflowInfo,
 } from '@temporalio/workflow';
 import { isTikTokInboxReceipt } from '@gitroom/helpers/utils/tiktok.inbox.receipt';
+import { PostDispatchClaim } from '@gitroom/helpers/utils/post.dispatch';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { capitalize, sortBy } from 'lodash';
@@ -79,8 +81,8 @@ const {
   getPostsList,
   getPost,
   inAppNotification,
-  changeState,
-  updatePost,
+  changeState: changePostState,
+  updatePost: updatePublishedPost,
   sendWebhooks,
   isCommentable,
 } = proxyActivities<PostActivity>({
@@ -92,6 +94,11 @@ const {
   },
 });
 
+const { claimScheduledPost, finishScheduledPost } = proxyActivities<PostActivity>({
+  startToCloseTimeout: '1 minute',
+  retry: { maximumAttempts: 8, maximumInterval: '1 minute' },
+});
+
 const poke = defineSignal('poke');
 
 const iterate = Array.from({ length: 5 });
@@ -101,17 +108,45 @@ const iterate = Array.from({ length: 5 });
 // item, so the budget must cover the largest realistic post, not one poll cycle.
 const maxPendingChecks = 90;
 
-export async function postWorkflowV115({
-  taskQueue,
-  postId,
-  organizationId,
-  postNow = false,
-}: {
+type PostWorkflowInput = {
   taskQueue: string;
   postId: string;
   organizationId: string;
   postNow?: boolean;
-}) {
+};
+
+export async function postWorkflowV115(input: PostWorkflowInput) {
+  return runPostWorkflow(input);
+}
+
+export async function postWorkflowV116(
+  input: PostWorkflowInput & { dispatch: { revision: string; dueAt: number } }
+) {
+  const { organizationId, postId, dispatch } = input;
+  const claim = { postId, revision: dispatch.revision, runId: workflowInfo().runId };
+  await sleep(Math.max(0, dispatch.dueAt - Date.now()));
+  if (!(await claimScheduledPost(organizationId, claim))) return;
+
+  let settled = false;
+  try {
+    return await runPostWorkflow(input, claim, async (repeatAt) => {
+      await finishScheduledPost(organizationId, claim, repeatAt);
+      settled = true;
+    });
+  } finally {
+    if (!settled) await finishScheduledPost(organizationId, claim);
+  }
+}
+
+async function runPostWorkflow({
+  taskQueue,
+  postId,
+  organizationId,
+  postNow = false,
+}: PostWorkflowInput,
+  claim?: PostDispatchClaim,
+  settle?: (repeatAt?: number) => Promise<void>
+) {
   // Dynamic task queue, for concurrency
   const {
     getIntegrationById,
@@ -127,6 +162,12 @@ export async function postWorkflowV115({
   const { postComment } = proxyCommentTaskQueue(taskQueue);
 
   const { postSocialPending, finalizePost } = proxyMutationTaskQueue(taskQueue);
+  const claimArgs: [] | [PostDispatchClaim] = claim ? [claim] : [];
+  const changeState: PostActivity['changeState'] = (...args) => claim
+    ? changePostState(args[0], args[1], args[2], args[3], claim)
+    : changePostState(...args);
+  const updatePost: PostActivity['updatePost'] = (id, releaseId, url) =>
+    updatePublishedPost(id, releaseId, url, ...claimArgs);
 
   let poked = false;
   setHandler(poke, () => {
@@ -148,7 +189,7 @@ export async function postWorkflowV115({
   }
 
   // wait for the scheduled publish date
-  if (!postNow) {
+  if (!postNow && !claim) {
     await sleep(
       dayjs(firstPost.publishDate).isBefore(dayjs())
         ? 0
@@ -321,7 +362,7 @@ export async function postWorkflowV115({
         // polling is done, run the remaining provider mutations
         if (result.status === 'ready' && !finalizeOutcomeUnknown) {
           finalizing = true;
-          result = await finalizePost(post.integration, result.pendingData);
+          result = await finalizePost(post.integration, result.pendingData, ...claimArgs);
         }
 
         if (result.status === 'completed') {
@@ -409,7 +450,7 @@ export async function postWorkflowV115({
           postsResults.push(
             ...(await postSocialPending(post.integration as Integration, [
               postsList[i],
-            ]))
+            ], ...claimArgs))
           );
 
           // then post the comments if any
@@ -425,7 +466,8 @@ export async function postWorkflowV115({
                 ? undefined
                 : postsResults[i - 1].postId,
               post.integration,
-              [postsList[i]]
+              [postsList[i]],
+              ...claimArgs
             ))
           );
         }
@@ -579,6 +621,11 @@ export async function postWorkflowV115({
     }
   }
 
+  if (settle) {
+    const interval = Number(post.intervalInDays) * 24 * 60 * 60 * 1000;
+    await settle(interval > 0 ? Math.max(startTime.getTime() + interval, Date.now()) : undefined);
+  }
+
   if (!inboxDelivery) {
     await sendWebhooks(
       postsResults[0].postId,
@@ -602,7 +649,7 @@ export async function postWorkflowV115({
       }, []);
 
   // Check if the post is repeatable
-  const repeatPost = !post.intervalInDays
+  const repeatPost = settle || !post.intervalInDays
     ? []
     : [
         {

@@ -481,6 +481,11 @@ model Post {
   releaseId                  String?
   releaseURL                 String?
   publishedAt                DateTime?
+  // The root stores its current occurrence until the worker settles it.
+  dispatchRevision           String?
+  dispatchDueAt              DateTime?
+  dispatchStartedAt          DateTime?
+  dispatchClaimedBy          String?
   // the automation that runs on the comments of this post, a plain column
   // without a foreign key so adding it never locks the posts table
   automationId               String?
@@ -527,6 +532,7 @@ model Post {
   @@index([createdAt])
   @@index([integrationId])
   @@index([releaseId])
+  @@index([dispatchStartedAt, dispatchDueAt])
 }
 
 model Notifications {

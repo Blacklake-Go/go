@@ -28,6 +28,7 @@ const inApp = {
   decryptTokens: async values => encryption.decryptFields(values,integrationEncryptedFields),
 };
 const storage = {
+  getPostState: async () => ({ state: 'QUEUE' }),
   getPostById: async () => post,
   getPostsRecursively: async () => [post,{...post,id:'fixture-comment',parentPostId:post.id}],
   updateTags: async (_org,posts) => posts,

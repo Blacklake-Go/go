@@ -3,6 +3,7 @@ import {
   PrismaTransaction,
 } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { isTikTokInboxReceipt } from '@gitroom/helpers/utils/tiktok.inbox.receipt';
+import { PostDispatchClaim } from '@gitroom/helpers/utils/post.dispatch';
 import {
   ConflictException,
   Injectable,
@@ -64,6 +65,33 @@ function diagnosticJson(value: any): string {
   );
 }
 
+const pendingDispatch = {
+  dispatchRevision: { not: null },
+  dispatchDueAt: { not: null },
+  deletedAt: null,
+  parentPostId: null,
+  state: { in: ['QUEUE', 'PUBLISHED'] },
+} satisfies Prisma.PostWhereInput;
+
+const dispatchSelect = {
+  id: true,
+  organizationId: true,
+  dispatchRevision: true,
+  dispatchDueAt: true,
+  dispatchStartedAt: true,
+  state: true,
+  integration: { select: { providerIdentifier: true } },
+} satisfies Prisma.PostSelect;
+
+function newDispatch(date: Date | null) {
+  return {
+    dispatchRevision: uuidv4(),
+    dispatchDueAt: date,
+    dispatchStartedAt: null,
+    dispatchClaimedBy: null,
+  };
+}
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -108,6 +136,7 @@ export class PostsRepository {
           lt: dayjs.utc().toDate(),
         },
         state: 'QUEUE',
+        dispatchRevision: null,
         deletedAt: null,
         parentPostId: null,
       },
@@ -132,7 +161,133 @@ export class PostsRepository {
       },
       select: {
         state: true,
+        dispatchRevision: true,
       },
+    });
+  }
+
+  findDispatch(id: string, organizationId: string) {
+    return this._post.model.post.findFirst({
+      where: { ...pendingDispatch, id, organizationId },
+      select: dispatchSelect,
+    });
+  }
+
+  listPendingDispatches() {
+    return this._post.model.post.findMany({
+      where: { ...pendingDispatch, dispatchStartedAt: null },
+      orderBy: [{ dispatchDueAt: 'asc' }, { id: 'asc' }],
+      take: 50,
+      select: dispatchSelect,
+    });
+  }
+
+  listOverdueDispatches(now: Date) {
+    return this._post.model.post.findMany({
+      where: {
+        ...pendingDispatch,
+        dispatchStartedAt: { lt: new Date(+now - 120_000) },
+        dispatchDueAt: { lt: now },
+      },
+      orderBy: [{ dispatchStartedAt: 'asc' }, { id: 'asc' }],
+      take: 25,
+      select: dispatchSelect,
+    });
+  }
+
+  recordDispatchStart(id: string, organizationId: string, revision: string) {
+    return this._post.model.post.updateMany({
+      where: { ...pendingDispatch, id, organizationId, dispatchRevision: revision },
+      data: { dispatchStartedAt: new Date() },
+    });
+  }
+
+  recoverClosedDispatch(id: string, organizationId: string, revision: string) {
+    return this._transaction.model.$transaction(async (db) => {
+      const unclaimed = await db.post.updateMany({
+        where: {
+          ...pendingDispatch,
+          id,
+          organizationId,
+          dispatchRevision: revision,
+          dispatchClaimedBy: null,
+        },
+        data: { dispatchRevision: uuidv4(), dispatchStartedAt: null },
+      });
+      if (!unclaimed.count) {
+        // There may have been a provider mutation even when Temporal has no
+        // receipt. A closed execution after the claim requires verification.
+        await db.post.updateMany({
+          where: {
+            ...pendingDispatch,
+            id,
+            organizationId,
+            dispatchRevision: revision,
+            dispatchClaimedBy: { not: null },
+          },
+          data: {
+            state: 'ERROR',
+            error: 'Could not confirm the post status',
+            dispatchDueAt: null,
+            dispatchClaimedBy: null,
+          },
+        });
+      }
+    });
+  }
+
+  async claimDispatch(id: string, organizationId: string, revision: string, runId: string) {
+    const claim = await this._post.model.post.updateMany({
+      where: {
+        ...pendingDispatch,
+        id,
+        organizationId,
+        dispatchRevision: revision,
+        dispatchDueAt: { lte: new Date() },
+        OR: [{ dispatchClaimedBy: null }, { dispatchClaimedBy: runId }],
+      },
+      data: { dispatchClaimedBy: runId },
+    });
+    return claim.count === 1;
+  }
+
+  async canPublishDispatch(claim: PostDispatchClaim) {
+    return !!(await this._post.model.post.findFirst({
+      where: {
+        id: claim.postId,
+        dispatchRevision: claim.revision,
+        dispatchClaimedBy: claim.runId,
+        deletedAt: null,
+        integration: { disabled: false, refreshNeeded: false, deletedAt: null },
+      },
+      select: { id: true },
+    }));
+  }
+
+  finishDispatch(
+    id: string,
+    organizationId: string,
+    revision: string,
+    runId: string,
+    repeatAt?: Date
+  ) {
+    return this._transaction.model.$transaction(async (db) => {
+      const owned = { id, organizationId, dispatchRevision: revision, dispatchClaimedBy: runId };
+      if (repeatAt) {
+        const next = await db.post.updateMany({
+          where: { ...owned, state: 'PUBLISHED', intervalInDays: { gt: 0 }, deletedAt: null },
+          data: newDispatch(repeatAt),
+        });
+        if (next.count) return;
+      }
+      await db.post.updateMany({
+        where: { ...owned, state: 'QUEUE' },
+        data: { state: 'ERROR', error: 'Could not confirm the post status' },
+      });
+      await db.post.updateMany({
+        where: owned,
+        data: { dispatchDueAt: null, dispatchClaimedBy: null },
+      });
     });
   }
 
@@ -657,26 +812,36 @@ export class PostsRepository {
   }
 
   async deletePost(orgId: string, group: string) {
-    await this._post.model.post.updateMany({
-      where: {
-        organizationId: orgId,
-        group,
-      },
-      data: {
-        deletedAt: new Date(),
-      },
+    return this._transaction.model.$transaction(async (db) => {
+      const [root] = await this.lockPostRoots(db, orgId, Prisma.sql`"group" = ${group}`);
+      if (!root) return null;
+      await db.post.updateMany({
+        where: { organizationId: orgId, group, deletedAt: null },
+        data: { deletedAt: new Date(), dispatchDueAt: null },
+      });
+      return { id: root.id };
     });
+  }
 
-    return this._post.model.post.findFirst({
-      where: {
-        organizationId: orgId,
-        group,
-        parentPostId: null,
-      },
-      select: {
-        id: true,
-      },
-    });
+  private async lockPostRoots(
+    db: Prisma.TransactionClient,
+    organizationId: string,
+    selection: Prisma.Sql
+  ) {
+    const rows = await db.$queryRaw<
+      Pick<Post, 'id' | 'dispatchRevision' | 'dispatchClaimedBy' | 'state' | 'publishDate'>[]
+    >`
+      SELECT id, "dispatchRevision", "dispatchClaimedBy", state, "publishDate"
+      FROM "Post"
+      WHERE "organizationId" = ${organizationId}
+        AND "deletedAt" IS NULL AND "parentPostId" IS NULL AND (${selection})
+      ORDER BY id
+      FOR UPDATE
+    `;
+    if (rows.some((row) => row.dispatchClaimedBy)) {
+      throw new ConflictException('This post is being published. Try again after it finishes.');
+    }
+    return rows;
   }
 
   async getPostsByGroup(orgId: string, group: string) {
@@ -759,18 +924,23 @@ export class PostsRepository {
     return this.decryptIntegration(post);
   }
 
-  updatePost(id: string, postId: string, releaseURL: string) {
-    return this._post.model.post.update({
+  async updatePost(
+    id: string,
+    releaseId: string,
+    releaseURL: string,
+    claim?: PostDispatchClaim
+  ) {
+    const update = await this._post.model.post.updateMany({
       where: {
         id,
+        deletedAt: null,
+        ...(claim && id === claim.postId
+          ? { dispatchRevision: claim.revision, dispatchClaimedBy: claim.runId }
+          : { dispatchRevision: null }),
       },
-      data: {
-        state: 'PUBLISHED',
-        releaseURL,
-        releaseId: postId,
-        publishedAt: new Date(),
-      },
+      data: { state: 'PUBLISHED', releaseId, releaseURL, publishedAt: new Date() },
     });
+    return update.count === 1;
   }
 
   updateReleaseId(
@@ -810,10 +980,21 @@ export class PostsRepository {
     });
   }
 
-  async changeState(id: string, state: State, err?: any, body?: any) {
+  async changeState(
+    id: string,
+    state: State,
+    err?: any,
+    body?: any,
+    claim?: PostDispatchClaim | null
+  ) {
     const update = await this._post.model.post.update({
       where: {
         id,
+        ...(claim
+          ? { dispatchRevision: claim.revision, dispatchClaimedBy: claim.runId }
+          : claim === null
+          ? { dispatchRevision: null, deletedAt: null }
+          : {}),
       },
       data: {
         state,
@@ -828,7 +1009,16 @@ export class PostsRepository {
           },
         },
       },
+    }).catch((error) => {
+      if (
+        claim !== undefined &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) return null;
+      throw error;
     });
+
+    if (!update) return null;
 
     if (state === 'ERROR' && err && body) {
       try {
@@ -860,26 +1050,41 @@ export class PostsRepository {
     orgId: string,
     id: string,
     date: string,
-    isDraft: boolean,
     action: 'schedule' | 'update' = 'schedule'
   ) {
-    return this._post.model.post.update({
-      where: {
-        organizationId: orgId,
-        id,
-      },
-      data: {
-        publishDate: dayjs(date).toDate(),
-        // schedule: set state to QUEUE (or DRAFT if it was a draft)
-        // update: don't change the state
-        ...(action === 'schedule'
-          ? {
-              state: isDraft ? 'DRAFT' : 'QUEUE',
-              releaseId: null,
-              releaseURL: null,
-            }
-          : {}),
-      },
+    return this._transaction.model.$transaction(async (db) => {
+      const [root] = await this.lockPostRoots(db, orgId, Prisma.sql`id = ${id}`);
+      if (!root) throw new NotFoundException('Post not found');
+      const publishDate = dayjs(date).toDate();
+      const state = action === 'schedule' && root.state !== 'DRAFT' ? 'QUEUE' : root.state;
+      const track = root.dispatchRevision || process.env.SUPDANCE_DURABLE_SCHEDULING === 'true';
+      return db.post.update({
+        where: { organizationId: orgId, id },
+        data: {
+          publishDate,
+          ...(action === 'schedule' ? { state, releaseId: null, releaseURL: null } : {}),
+          ...(track && (action === 'schedule' || state === 'QUEUE')
+            ? newDispatch(state === 'QUEUE' ? publishDate : null)
+            : {}),
+        },
+      });
+    });
+  }
+
+  changeScheduleState(organizationId: string, id: string, state: 'DRAFT' | 'QUEUE') {
+    return this._transaction.model.$transaction(async (db) => {
+      const [root] = await this.lockPostRoots(
+        db, organizationId, Prisma.sql`id = ${id}`
+      );
+      if (!root) throw new NotFoundException('Post not found');
+      const track = root.dispatchRevision || process.env.SUPDANCE_DURABLE_SCHEDULING === 'true';
+      return db.post.update({
+        where: { id, organizationId },
+        data: {
+          state,
+          ...(track ? newDispatch(state === 'QUEUE' ? root.publishDate : null) : {}),
+        },
+      });
     });
   }
 
@@ -1030,6 +1235,20 @@ export class PostsRepository {
     // an edited post stays in the batch it was created in, even when it is
     // saved on its own or with a group that was rotated since
     const ids = body.value.map((value) => value.id).filter(Boolean);
+    const rootId = body.value[0]?.id;
+    const roots = body.group || rootId
+      ? await this.lockPostRoots(
+          db,
+          orgId,
+          Prisma.sql`"group" = ${body.group || null} OR id = ${rootId || null}`
+        )
+      : [];
+    const track = roots.some((root) => root.dispatchRevision) ||
+      process.env.SUPDANCE_DURABLE_SCHEDULING === 'true';
+    const publishDate = dayjs(date).toDate();
+    const dispatch = track && state !== 'update'
+      ? newDispatch(state === 'draft' ? null : publishDate)
+      : undefined;
     const existingBatchId =
       body.group || ids.length
         ? (
@@ -1061,7 +1280,8 @@ export class PostsRepository {
           : {};
       const newRootId = posts.length === 0 ? submissionId : undefined;
       const updateData = (type: 'create' | 'update') => ({
-        publishDate: dayjs(date).toDate(),
+        publishDate,
+        ...(posts.length === 0 && dispatch ? dispatch : {}),
         integration: {
           connect: {
             id: body.integration.id,
