@@ -23,6 +23,7 @@ dist
 .github
 reports
 var/docker/smoke-release.sh
+var/docker/smoke-recovery.cjs
 **/.env
 **/.env.*
 !/.env.example
