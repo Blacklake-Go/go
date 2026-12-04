@@ -22,6 +22,7 @@ dist
 .git
 .github
 reports
+var/docker/smoke-release.sh
 **/.env
 **/.env.*
 !/.env.example

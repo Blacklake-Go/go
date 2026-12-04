@@ -38,6 +38,8 @@ cat > "$config" <<ENV
 DATABASE_URL=postgresql://fixture:fixture@$prefix-db:5432/postiz
 REDIS_URL=redis://$prefix-redis:6379
 TEMPORAL_ADDRESS=$prefix-temporal:7233
+TEMPORAL_NAMESPACE=default
+MAIN_URL=https://fixture.example.test
 FRONTEND_URL=https://fixture.example.test
 NEXT_PUBLIC_BACKEND_URL=https://fixture.example.test/api
 BACKEND_INTERNAL_URL=http://127.0.0.1:3000
@@ -86,5 +88,6 @@ for _ in {1..60}; do
   fi
   sleep 2
 done
-docker logs "$prefix-app" --tail 75 >&2
+docker exec "$prefix-app" pm2 logs --lines 45 --nostream >&2 || true
+docker logs "$prefix-app" --tail 220 >&2
 exit 1
