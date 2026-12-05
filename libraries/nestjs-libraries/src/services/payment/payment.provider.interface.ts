@@ -33,6 +33,8 @@ export abstract class PaymentProviderAbstract {
   // subscribed on one platform at a time, the other platform is blocked.
   abstract platform: PaymentPlatform;
 
+  async forOperation(): Promise<PaymentProviderAbstract> { return this; }
+
   // Turn the raw webhook request into a trusted event (throw on bad signature / secret)
   abstract validateWebhook(
     rawBody: Buffer,

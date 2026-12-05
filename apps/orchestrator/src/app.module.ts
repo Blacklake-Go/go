@@ -1,3 +1,4 @@
+import { StripeWebhookRetryService } from './stripe-webhook-retry.service';
 import { Module } from '@nestjs/common';
 import { PostActivity } from '@gitroom/orchestrator/activities/post.activity';
 import { getTemporalModule } from '@gitroom/nestjs-libraries/temporal/temporal.module';
@@ -29,7 +30,7 @@ const activities = [
     getTemporalModule(true, require.resolve('./workflows'), activities),
   ],
   controllers: [HealthController],
-  providers: [...activities],
+  providers: [...activities, StripeWebhookRetryService],
   get exports() {
     return [...this.providers, ...this.imports];
   },

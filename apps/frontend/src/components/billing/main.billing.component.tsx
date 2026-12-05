@@ -541,23 +541,35 @@ export const MainBillingComponent: FC<{
       async () => {
         if (reactivate) {
           setLoading(true);
-          const { cancel_at } = await (
-            await fetch('/billing/cancel', {
+          try {
+            const response = await fetch('/billing/cancel', {
               method: 'POST',
               body: JSON.stringify({ cancel: false }),
-            })
-          ).json();
-          setSubscription((subs) => ({
-            ...subs!,
-            cancelAt: cancel_at,
-          }));
-
-          toast.show(
-            cancel_at
-              ? 'Your subscription was already active, so it is now set to cancel. Click Reactivate subscription again to keep it.'
-              : 'Subscription reactivated successfully'
-          );
-          setLoading(false);
+            });
+            if (!response.ok) {
+              throw new Error('Subscription reactivation failed');
+            }
+            const { cancel_at } = await response.json();
+            setSubscription((subs) => ({
+              ...subs!,
+              cancelAt: cancel_at,
+            }));
+            toast.show(
+              cancel_at
+                ? 'Your subscription was already active, so it is now set to cancel. Click Reactivate subscription again to keep it.'
+                : 'Subscription reactivated successfully'
+            );
+          } catch {
+            toast.show(
+              t(
+                'billing_reactivate_failed',
+                'We could not reactivate your subscription. Please try again or contact support.'
+              ),
+              'warning'
+            );
+          } finally {
+            setLoading(false);
+          }
           return;
         }
 
@@ -681,6 +693,11 @@ export const MainBillingComponent: FC<{
             }),
           });
           if (supdanceSaas && !response.ok) {
+            if (response.status === 409 &&
+              (await response.json().catch(() => null))?.code === 'LEGACY_CHECKOUT_OPEN') {
+              toast.show('还有一笔待付款订单。请完成该订单，或等待它失效后再试。', 'warning');
+              return;
+            }
             throw new Error('Subscription request failed');
           }
           const { id, url, portal, blocked, requiresAction, clientSecret } =

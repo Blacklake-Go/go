@@ -1,3 +1,4 @@
+import { requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import {
   BadRequestException,
   Body,
@@ -58,7 +59,7 @@ export class MediaController {
     isPicturePrompt = false
   ) {
     const total = await this._subscriptionService.checkCredits(org);
-    if (process.env.STRIPE_PUBLISHABLE_KEY && total.credits <= 0) {
+    if (requiresSubscriptionLimits() && total.credits <= 0) {
       return false;
     }
 

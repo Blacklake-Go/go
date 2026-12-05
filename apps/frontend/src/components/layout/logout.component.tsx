@@ -21,16 +21,21 @@ export const LogoutComponent: FC<{ isIcon?: boolean }> = ({ isIcon }) => {
         t('yes_logout', 'Yes logout')
       )
     ) {
-      if (!isSecured) {
-        setCookie('auth', '', -10);
-      } else {
-        await fetch('/user/logout', {
-          method: 'POST',
-        });
+      // The server expires cookies written for the parent domain.
+      const response = await fetch('/user/logout', {
+        method: 'POST',
+      }).catch(() => undefined);
+
+      if (!response?.ok) {
+        if (!isSecured) {
+          setCookie('auth', '', -10);
+          setCookie('showorg', '', -10);
+          setCookie('impersonate', '', -10);
+        }
+        window.location.replace('/auth/logout');
       }
-      window.location.href = '/';
     }
-  }, []);
+  }, [fetch, isSecured, t]);
   return (
     <>
       <div className="cursor-pointer" onClick={logout}>

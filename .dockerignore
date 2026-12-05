@@ -9,6 +9,7 @@ dist
 .nx
 /apps/frontend/.next
 /apps/backend/dist
+/apps/orchestrator/dist
 /apps/workers/dist
 /apps/cron/dist
 /apps/commands/dist
@@ -21,3 +22,9 @@ dist
 .git
 .github
 reports
+var/docker/smoke-release.sh
+var/docker/smoke-recovery.cjs
+**/.env
+**/.env.*
+!/.env.example
+!/.env.supdance.example

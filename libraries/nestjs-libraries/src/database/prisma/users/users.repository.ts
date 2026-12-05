@@ -210,16 +210,19 @@ export class UsersRepository {
     });
   }
 
-  updatePassword(id: string, password: string) {
-    return this._user.model.user.update({
+  async updatePassword(id: string, password: string, previousPassword: string) {
+    const updated = await this._user.model.user.updateMany({
       where: {
         id,
         providerName: Provider.LOCAL,
+        deletedAt: null,
+        password: previousPassword,
       },
       data: {
         password: AuthService.hashPassword(password),
       },
     });
+    return updated.count === 1;
   }
 
   changeAudienceSize(userId: string, audience: number) {

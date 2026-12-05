@@ -1,3 +1,4 @@
+import { requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { AgentToolInterface } from '@gitroom/nestjs-libraries/chat/agent.tool.interface';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -50,7 +51,7 @@ export class GenerateImageTool implements AgentToolInterface {
           // Same credit gate as the dashboard's /media/generate-image route -
           // only enforced when billing is enabled (cloud), self-hosted is free
           const total = await this._subscriptionService.checkCredits(org);
-          if (process.env.STRIPE_PUBLISHABLE_KEY && total.credits <= 0) {
+          if (requiresSubscriptionLimits() && total.credits <= 0) {
             return {
               error: 'No AI image credits are available on this account.',
             };

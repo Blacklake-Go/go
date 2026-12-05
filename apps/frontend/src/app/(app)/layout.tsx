@@ -1,3 +1,4 @@
+import { getWorkspaceStripeKey } from '@gitroom/frontend/server/supdance-public-config';
 import { SentryComponent } from '@gitroom/frontend/components/layout/sentry.component';
 
 export const dynamic = 'force-dynamic';
@@ -30,7 +31,7 @@ import { ChangeDirClient } from '@gitroom/frontend/components/new-layout/change.
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const supdanceSaas = isSupdanceSaasEnabled();
-  const cookieStore = await cookies();
+  const [cookieStore, stripeKey] = await Promise.all([cookies(), getWorkspaceStripeKey()]);
   const language = cookieStore.get(cookieName)?.value || fallbackLng;
   const Plausible =
     !supdanceSaas && !!process.env.STRIPE_PUBLISHABLE_KEY
@@ -80,9 +81,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           environment={process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV!}
           backendUrl={process.env.NEXT_PUBLIC_BACKEND_URL!}
           plontoKey={process.env.NEXT_PUBLIC_POLOTNO!}
-          stripeClient={process.env.STRIPE_PUBLISHABLE_KEY!}
+          stripeClient={stripeKey}
           isChatBase={!!process.env.CHATBASE_TOKEN}
-          billingEnabled={!!process.env.STRIPE_PUBLISHABLE_KEY}
+          billingEnabled={supdanceSaas || !!stripeKey}
           discordUrl={process.env.NEXT_PUBLIC_DISCORD_SUPPORT!}
           frontEndUrl={process.env.FRONTEND_URL!}
           isGeneral={!!process.env.IS_GENERAL}

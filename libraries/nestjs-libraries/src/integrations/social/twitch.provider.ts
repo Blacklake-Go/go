@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AuthTokenDetails,
   PostDetails,
@@ -25,6 +26,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('twitch');
     const response = await this.fetch('https://id.twitch.tv/oauth2/token', {
       method: 'POST',
       headers: {
@@ -32,8 +34,8 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
       },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
-        client_id: process.env.TWITCH_CLIENT_ID!,
-        client_secret: process.env.TWITCH_CLIENT_SECRET!,
+        client_id: appCredentials.TWITCH_CLIENT_ID!,
+        client_secret: appCredentials.TWITCH_CLIENT_SECRET!,
         refresh_token: refreshToken,
       }),
     });
@@ -55,6 +57,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('twitch', true);
     const state = makeSecureId(32);
 
     const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/twitch`;
@@ -62,7 +65,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     const url =
       `https://id.twitch.tv/oauth2/authorize` +
       `?response_type=code` +
-      `&client_id=${process.env.TWITCH_CLIENT_ID}` +
+      `&client_id=${appCredentials.TWITCH_CLIENT_ID}` +
       `&redirect_uri=${encodeURIComponent(redirectUri)}` +
       `&scope=${encodeURIComponent(this.scopes.join(' '))}` +
       `&state=${state}`;
@@ -79,6 +82,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('twitch');
     const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/twitch${
       params.refresh ? `?refresh=${params.refresh}` : ''
     }`;
@@ -90,8 +94,8 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
       },
       body: new URLSearchParams({
         grant_type: 'authorization_code',
-        client_id: process.env.TWITCH_CLIENT_ID!,
-        client_secret: process.env.TWITCH_CLIENT_SECRET!,
+        client_id: appCredentials.TWITCH_CLIENT_ID!,
+        client_secret: appCredentials.TWITCH_CLIENT_SECRET!,
         redirect_uri: redirectUri,
         code: params.code,
       }),
@@ -117,11 +121,12 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
   private async getUserInfo(
     accessToken: string
   ): Promise<{ id: string; name: string; username: string; picture?: string }> {
+    const appCredentials = await readChannelCredentials('twitch');
     const userResponse = await fetch('https://api.twitch.tv/helix/users', {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        'Client-Id': process.env.TWITCH_CLIENT_ID!,
+        'Client-Id': appCredentials.TWITCH_CLIENT_ID!,
       },
     });
 
@@ -142,13 +147,14 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     message: string,
     color: string = 'primary'
   ): Promise<{ success: boolean }> {
+    const appCredentials = await readChannelCredentials('twitch');
     await fetch(
       `https://api.twitch.tv/helix/chat/announcements?broadcaster_id=${broadcasterId}&moderator_id=${broadcasterId}`,
       {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          'Client-Id': process.env.TWITCH_CLIENT_ID!,
+          'Client-Id': appCredentials.TWITCH_CLIENT_ID!,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -168,6 +174,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
     message: string,
     replyToMessageId?: string
   ): Promise<{ messageId: string; isSent: boolean }> {
+    const appCredentials = await readChannelCredentials('twitch');
     const body: Record<string, string> = {
       broadcaster_id: broadcasterId,
       sender_id: broadcasterId,
@@ -184,7 +191,7 @@ export class TwitchProvider extends SocialAbstract implements SocialProvider {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          'Client-Id': process.env.TWITCH_CLIENT_ID!,
+          'Client-Id': appCredentials.TWITCH_CLIENT_ID!,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),

@@ -1,3 +1,4 @@
+import { readChannelCredentials, channelCredentialEnvironment } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -495,11 +496,12 @@ export class InstagramProvider
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('instagram', true);
     const state = makeSecureId(6);
     return {
       url:
         `https://www.facebook.com/${META_GRAPH_API_VERSION}/dialog/oauth` +
-        `?client_id=${process.env.FACEBOOK_APP_ID}` +
+        `?client_id=${appCredentials.FACEBOOK_APP_ID}` +
         `&redirect_uri=${encodeURIComponent(
           `${process.env.FRONTEND_URL}/integrations/social/instagram`
         )}` +
@@ -518,16 +520,17 @@ export class InstagramProvider
     codeVerifier: string;
     refresh: string;
   }) {
+    const appCredentials = await readChannelCredentials('instagram');
     const getAccessToken = await (
       await fetch(
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token` +
-          `?client_id=${process.env.FACEBOOK_APP_ID}` +
+          `?client_id=${appCredentials.FACEBOOK_APP_ID}` +
           `&redirect_uri=${encodeURIComponent(
             `${process.env.FRONTEND_URL}/integrations/social/instagram${
               params.refresh ? `?refresh=${params.refresh}` : ''
             }`
           )}` +
-          `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
+          `&client_secret=${appCredentials.FACEBOOK_APP_SECRET}` +
           `&code=${params.code}`
       )
     ).json();
@@ -536,8 +539,8 @@ export class InstagramProvider
       await fetch(
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token` +
           '?grant_type=fb_exchange_token' +
-          `&client_id=${process.env.FACEBOOK_APP_ID}` +
-          `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
+          `&client_id=${appCredentials.FACEBOOK_APP_ID}` +
+          `&client_secret=${appCredentials.FACEBOOK_APP_SECRET}` +
           `&fb_exchange_token=${getAccessToken.access_token}`
       )
     ).json();
@@ -1737,7 +1740,7 @@ export class InstagramProvider
 
   async automationVerification(
     request: AutomationWebhookRequest,
-    secret = process.env.FACEBOOK_APP_SECRET
+    secret = channelCredentialEnvironment('instagram').FACEBOOK_APP_SECRET
   ) {
     return FacebookProvider.metaWebhookVerification(request, secret);
   }
@@ -1797,7 +1800,7 @@ export class InstagramProvider
     integration: Integration,
     type = 'graph.facebook.com',
     fields = ['feed'],
-    appId = process.env.FACEBOOK_APP_ID
+    appId = channelCredentialEnvironment('instagram').FACEBOOK_APP_ID
   ) {
     const [accessToken] = integration.token.split('___');
 

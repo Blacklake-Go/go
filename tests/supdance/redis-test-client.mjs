@@ -95,6 +95,9 @@ export async function connectTestRedis(rawUrl) {
   return {
     command,
     set: (...args) => command('SET', ...args),
+    get: (key) => command('GET', key),
+    getdel: (key) => command('GETDEL', key),
+    del: (key) => command('DEL', key),
     eval: (...args) => command('EVAL', ...args),
     close: () => socket.end(),
   };

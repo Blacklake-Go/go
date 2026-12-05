@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsBreakdown,
   AnalyticsData,
@@ -343,11 +344,12 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('facebook', true);
     const state = makeSecureId(6);
     return {
       url:
         `https://www.facebook.com/${META_GRAPH_API_VERSION}/dialog/oauth` +
-        `?client_id=${process.env.FACEBOOK_APP_ID}` +
+        `?client_id=${appCredentials.FACEBOOK_APP_ID}` +
         `&redirect_uri=${encodeURIComponent(
           `${process.env.FRONTEND_URL}/integrations/social/facebook`
         )}` +
@@ -384,16 +386,17 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('facebook');
     const getAccessToken = await (
       await fetch(
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token` +
-          `?client_id=${process.env.FACEBOOK_APP_ID}` +
+          `?client_id=${appCredentials.FACEBOOK_APP_ID}` +
           `&redirect_uri=${encodeURIComponent(
             `${process.env.FRONTEND_URL}/integrations/social/facebook${
               params.refresh ? `?refresh=${params.refresh}` : ''
             }`
           )}` +
-          `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
+          `&client_secret=${appCredentials.FACEBOOK_APP_SECRET}` +
           `&code=${params.code}`
       )
     ).json();
@@ -402,8 +405,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       await fetch(
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token` +
           '?grant_type=fb_exchange_token' +
-          `&client_id=${process.env.FACEBOOK_APP_ID}` +
-          `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
+          `&client_id=${appCredentials.FACEBOOK_APP_ID}` +
+          `&client_secret=${appCredentials.FACEBOOK_APP_SECRET}` +
           `&fb_exchange_token=${getAccessToken.access_token}&fields=access_token,expires_in`
       )
     ).json();
@@ -1390,10 +1393,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   // app's own token. Undefined when Meta can't tell (an expired token) or the
   // token is another app's.
   static async metaGrantedScopes(token: string): Promise<string[] | undefined> {
+    const appCredentials = await readChannelCredentials('facebook');
     if (
       !token ||
-      !process.env.FACEBOOK_APP_ID ||
-      !process.env.FACEBOOK_APP_SECRET
+      !appCredentials.FACEBOOK_APP_ID ||
+      !appCredentials.FACEBOOK_APP_SECRET
     ) {
       return undefined;
     }
@@ -1403,7 +1407,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/debug_token` +
           `?input_token=${encodeURIComponent(token)}` +
           `&access_token=${encodeURIComponent(
-            `${process.env.FACEBOOK_APP_ID}|${process.env.FACEBOOK_APP_SECRET}`
+            `${appCredentials.FACEBOOK_APP_ID}|${appCredentials.FACEBOOK_APP_SECRET}`
           )}`,
         { signal: AbortSignal.timeout(30000) }
       )
@@ -1412,7 +1416,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       .catch(() => ({}));
 
     return data?.is_valid &&
-      String(data?.app_id) === process.env.FACEBOOK_APP_ID &&
+      String(data?.app_id) === appCredentials.FACEBOOK_APP_ID &&
       Array.isArray(data?.scopes)
       ? data.scopes.map((scope: any) => String(scope))
       : undefined;
@@ -1578,9 +1582,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   }
 
   async automationVerification(request: AutomationWebhookRequest) {
+    const appCredentials = await readChannelCredentials('facebook');
     return FacebookProvider.metaWebhookVerification(
       request,
-      process.env.FACEBOOK_APP_SECRET
+      appCredentials.FACEBOOK_APP_SECRET
     );
   }
 
@@ -1630,12 +1635,13 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   }
 
   async subscribeToAutomations(integration: Integration) {
+    const appCredentials = await readChannelCredentials('facebook');
     const subscribe = (fields: string[]) =>
       FacebookProvider.metaSubscribe(
         this.fetch.bind(this),
         'graph.facebook.com',
         integration.token,
-        process.env.FACEBOOK_APP_ID,
+        appCredentials.FACEBOOK_APP_ID,
         fields
       );
 

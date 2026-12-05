@@ -118,6 +118,9 @@ export const FirstBillingComponent = () => {
       }),
     });
     const result = await response.json();
+    if (supdanceSaas && response.status === 409 && result?.code === 'LEGACY_CHECKOUT_OPEN') {
+      throw new Error('LEGACY_CHECKOUT_OPEN');
+    }
     if (
       supdanceSaas &&
       (!response.ok ||
@@ -315,7 +318,9 @@ export const FirstBillingComponent = () => {
               className="mt-[24px] p-[24px] rounded-[20px] border-[1.5px] border-newColColor text-[16px] font-[500]"
             >
               <p>
-                暂时无法创建订单，请稍后重试或通过订阅页联系运营方。当前页面未完成付款确认。
+                {checkoutError.message === 'LEGACY_CHECKOUT_OPEN'
+                  ? '还有一笔待付款订单。请完成该订单，或等待它失效后再试。'
+                  : '暂时无法创建订单，请稍后重试或通过订阅页联系运营方。当前页面未完成付款确认。'}
               </p>
               <div className="mt-4 flex gap-5 text-[14px]">
                 <button

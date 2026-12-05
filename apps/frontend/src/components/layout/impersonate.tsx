@@ -1612,6 +1612,8 @@ export const Impersonate = () => {
                 <AddAnnouncement />
                 <ViewErrors />
                 <ViewStats />
+                <a className="px-[10px] rounded-[4px] bg-purple-700 text-white whitespace-nowrap" href="/admin/channels">渠道配置</a>
+                <a className="px-[10px] rounded-[4px] bg-purple-700 text-white whitespace-nowrap" href="/admin/payments">支付配置</a>
               </div>
             )}
           </div>

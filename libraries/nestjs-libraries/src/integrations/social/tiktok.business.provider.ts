@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -313,6 +314,7 @@ export class TiktokBusinessProvider
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('tiktok-business');
     const response = await (
       await fetch(`${this.baseUrl}/tt_user/oauth2/refresh_token/`, {
         method: 'POST',
@@ -320,8 +322,8 @@ export class TiktokBusinessProvider
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          client_id: process.env.TIKTOK_BUSINESS_CLIENT_ID!,
-          client_secret: process.env.TIKTOK_BUSINESS_CLIENT_SECRET!,
+          client_id: appCredentials.TIKTOK_BUSINESS_CLIENT_ID!,
+          client_secret: appCredentials.TIKTOK_BUSINESS_CLIENT_SECRET!,
           grant_type: 'refresh_token',
           refresh_token: refreshToken,
         }),
@@ -362,12 +364,13 @@ export class TiktokBusinessProvider
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('tiktok-business', true);
     const state = makeSecureId(16);
 
     return {
       url:
         'https://www.tiktok.com/v2/auth/authorize/' +
-        `?client_key=${process.env.TIKTOK_BUSINESS_CLIENT_ID}` +
+        `?client_key=${appCredentials.TIKTOK_BUSINESS_CLIENT_ID}` +
         `&redirect_uri=${encodeURIComponent(this.redirectUri())}` +
         `&state=${state}` +
         `&response_type=code` +
@@ -383,6 +386,7 @@ export class TiktokBusinessProvider
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('tiktok-business');
     // A redirect without an auth_code (consent declined or TikTok-side error)
     // otherwise reaches the token endpoint and fails as 40002 "Please provide
     // the auth_code", which hides the real cause in the logs.
@@ -402,8 +406,8 @@ export class TiktokBusinessProvider
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          client_id: process.env.TIKTOK_BUSINESS_CLIENT_ID!,
-          client_secret: process.env.TIKTOK_BUSINESS_CLIENT_SECRET!,
+          client_id: appCredentials.TIKTOK_BUSINESS_CLIENT_ID!,
+          client_secret: appCredentials.TIKTOK_BUSINESS_CLIENT_SECRET!,
           grant_type: 'authorization_code',
           auth_code: params.code,
           redirect_uri: this.redirectUri(),

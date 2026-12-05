@@ -69,11 +69,19 @@ export async function proxy(request: NextRequest) {
     return response;
   }
   if (isSupdanceSaasEnabled() && !authCookie) {
-    if (nextUrl.pathname === '/billing') {
+    const check = nextUrl.searchParams.get('check');
+    const checkoutReturn = nextUrl.pathname === '/launches' && !!check && /^[a-zA-Z0-9_-]{1,128}$/.test(check);
+    if (nextUrl.pathname === '/billing' || checkoutReturn) {
       const selection = parseSupdancePlanSelection(nextUrl.searchParams);
-      const path = selection.plan
-        ? supdanceBillingPath(selection.plan, selection.period || 'MONTHLY')
-        : '/billing';
+      let path = '/billing';
+      if (checkoutReturn) {
+        const params = new URLSearchParams({check:check!});
+        for (const flag of ['trialStart','onboarding']) if (nextUrl.searchParams.get(flag) === 'true') params.set(flag,'true');
+        path = '/launches?' + params;
+      } else if (nextUrl.searchParams.get('view') === 'history') path = '/billing?view=history';
+      else if (nextUrl.searchParams.get('cancel') === 'true') {
+        path = '/billing?' + new URLSearchParams({cancel:'true',...selection});
+      } else if (selection.plan) path = supdanceBillingPath(selection.plan, selection.period || 'MONTHLY');
       const login = new URL('/auth', nextUrl.href);
       // Use the deployment's public origin. NextURL normalizes loopback hosts,
       // and a reverse proxy can expose an internal origin to this process.

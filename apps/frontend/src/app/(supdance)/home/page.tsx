@@ -10,6 +10,6 @@ export const metadata: Metadata = {
   icons: { icon: '/supdance-go.svg' },
 };
 
-export default function HomePage() {
-  return <SupdanceHomePage {...getSupdancePublicConfig()} />;
+export default async function HomePage() {
+  return <SupdanceHomePage {...await getSupdancePublicConfig()} />;
 }

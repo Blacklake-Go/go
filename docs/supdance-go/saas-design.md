@@ -53,6 +53,7 @@
 | `SUPDANCE_TERMS_URL`、`SUPDANCE_PRIVACY_URL` | 运营方正式条款与隐私政策的公开 HTTPS 地址 | 不把自动生成的草稿视为正式生效法律文件；链接须经过运营方审核 |
 | `SUPDANCE_SOURCE_URL` | 必填，指向实际部署版本对应源码的公开 HTTPS 地址 | 格式检查不能证明源码与运行版本一致，发布时须人工核对提交 |
 | `SUPDANCE_SUPPORT_EMAIL` | 必填，运营方真实可接收邮件的支持邮箱，格式须合法 | 不提供未经确认的默认地址；配置与页面链接不自动发送邮件 |
+| `EMAIL_PROVIDER`、`EMAIL_FROM_ADDRESS`、`EMAIL_FROM_NAME` | SaaS 启动时校验发件人及 Resend、SMTP 或 SES 的配套配置 | 正式放行前实测注册验证和找回密码的邮件投递 |
 | `NOT_SECURED` | 必须不设置 | 上游将非空字符串（含 `false`）视为启用该选项 |
 | `ENCRYPTION_PROVIDER` | `local` 或 `aws-kms` | SaaS 上线前启用写入加密 |
 | `ENCRYPTION_KEY` | local 模式为规范 base64 的 32 字节随机密钥 | backend 与 worker 一致；独立备份，不入仓库 |
@@ -90,7 +91,7 @@ Bluesky、WordPress、Dev.to、Medium 等现有适配器有用户密码、应用
 
 ### OAuth 状态的组织与平台绑定
 
-`libraries/nestjs-libraries/src/integrations/supdance-oauth-state.ts` 为 SaaS 新授权增加 provider 绑定，复用现有 state 对应的组织与 verifier。回调通过 Redis Lua 在同一次操作中校验 provider、读取组织和 verifier、消费 verifier；错平台的尝试不会消耗正确授权，重复或过期回调不能再次连接。公开页面选择步骤另外将 state 绑定到此次 OAuth 创建的 integration ID，并一次性消费，避免用同一个链接完成其他渠道的选择。
+`libraries/nestjs-libraries/src/integrations/oauth.connection.state.ts` 将渠道类型和 OAuth state 用作 Redis 键，将工作区、PKCE verifier 和回调参数一起保存。回调通过 Redis `GETDEL` 原子读取并消费授权，错平台的尝试不会消耗正确授权。公开页面选择绑定到本次授权创建的渠道，SaaS 模式通过 Lua 原子消费选择，避免重复保存或修改其他渠道。
 
 绑定有效期为 1 小时。切换到 SaaS 前发出的旧链接没有新绑定，需要重新发起；已消费 state 的授权失败也须重新开始。此改造不等于所有用户/组织权限已全面审计，仍需验证组织切换、普通成员权限、邀请链接、页面选择与真实平台回调。具体待验用例见上线清单 C。
 

@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -245,12 +246,13 @@ export class TumblrProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('tumblr');
     const token = await this.requestToken(
       new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
-        client_id: process.env.TUMBLR_CLIENT_ID!,
-        client_secret: process.env.TUMBLR_CLIENT_SECRET!,
+        client_id: appCredentials.TUMBLR_CLIENT_ID!,
+        client_secret: appCredentials.TUMBLR_CLIENT_SECRET!,
       })
     );
 
@@ -270,10 +272,11 @@ export class TumblrProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('tumblr', true);
     const state = makeSecureId(6);
     const redirectUri = this.redirectUri();
     const params = new URLSearchParams({
-      client_id: process.env.TUMBLR_CLIENT_ID!,
+      client_id: appCredentials.TUMBLR_CLIENT_ID!,
       response_type: 'code',
       scope: this.scopes.join(' '),
       state,
@@ -288,12 +291,13 @@ export class TumblrProvider extends SocialAbstract implements SocialProvider {
   }
 
   async authenticate(params: { code: string; codeVerifier: string }) {
+    const appCredentials = await readChannelCredentials('tumblr');
     const token = await this.requestToken(
       new URLSearchParams({
         grant_type: 'authorization_code',
         code: params.code,
-        client_id: process.env.TUMBLR_CLIENT_ID!,
-        client_secret: process.env.TUMBLR_CLIENT_SECRET!,
+        client_id: appCredentials.TUMBLR_CLIENT_ID!,
+        client_secret: appCredentials.TUMBLR_CLIENT_SECRET!,
         redirect_uri: this.redirectUri(),
       })
     );
@@ -412,6 +416,7 @@ export class TumblrProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     date: number
   ): Promise<AnalyticsData[]> {
+    const appCredentials = await readChannelCredentials('tumblr');
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
@@ -421,7 +426,7 @@ export class TumblrProvider extends SocialAbstract implements SocialProvider {
         await this.fetch(
           `${TUMBLR_API_URL}/blog/${encodeURIComponent(
             integrationId
-          )}/posts?id=${postId}&api_key=${process.env.TUMBLR_CLIENT_ID}`,
+          )}/posts?id=${postId}&api_key=${appCredentials.TUMBLR_CLIENT_ID}`,
           {
             headers: {
               'User-Agent': TUMBLR_USER_AGENT,
@@ -444,7 +449,7 @@ export class TumblrProvider extends SocialAbstract implements SocialProvider {
             `${TUMBLR_API_URL}/blog/${encodeURIComponent(
               integrationId
             )}/notes?id=${postId}&mode=conversation&api_key=${
-              process.env.TUMBLR_CLIENT_ID
+              appCredentials.TUMBLR_CLIENT_ID
             }`,
             {
               headers: {

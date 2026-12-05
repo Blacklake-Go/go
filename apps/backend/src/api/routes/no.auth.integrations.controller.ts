@@ -9,7 +9,6 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { ConnectIntegrationDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.integration.dto';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -28,12 +27,15 @@ import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/o
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
-import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { isSupdanceSaasEnabled, requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import {
-  bindSupdancePageSelection,
-  consumeSupdanceOAuthState,
-  consumeSupdancePageSelection,
-} from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
+  clearPageSelection,
+  consumeOAuthState,
+  consumePageSelection,
+  loadPageSelection,
+  registerPageSelection,
+} from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -69,55 +71,30 @@ export class NoAuthIntegrationsController {
     const integrationProvider =
       this._integrationManager.getSocialIntegration(integration);
 
-    const saas = isSupdanceSaasEnabled();
-    const boundState = saas
-      ? await consumeSupdanceOAuthState(ioRedis, body.state, integration)
-      : null;
-    const getCodeVerifier = saas
-      ? boundState?.verifier
-      : integrationProvider.customFields
-      ? 'none'
-      : await ioRedis.get(`login:${body.state}`);
-    if (!getCodeVerifier) {
-      // The state expires after an hour and is deleted once used (page reload)
+    const connection = await consumeOAuthState(ioRedis, integration, body.state);
+    if (!connection) {
       throw new HttpException(
         'This connection link expired or was already used, please connect the channel again',
         400
       );
     }
-
-    const organization = saas
-      ? boundState?.organization
-      : await ioRedis.get(`organization:${body.state}`);
-    if (!organization) {
-      throw new Error('Organization not found');
+    const {
+      organizationId,
+      codeVerifier,
+      details,
+      refresh,
+      onboarding,
+      returnURL,
+      webhookUrl,
+    } = connection;
+    const org = await this._organizationService.getOrgById(organizationId);
+    if (!org || org.deletedAt) {
+      throw new HttpException('Organization not found', 404);
     }
-
-    const org = await this._organizationService.getOrgById(organization);
-    if (saas && (!org || org.deletedAt)) {
-      throw new HttpException('Organization not found', 400);
-    }
-
-    if (!saas && !integrationProvider.customFields) {
-      await ioRedis.del(`login:${body.state}`);
-    }
-
-    const details = integrationProvider.externalUrl
-      ? await ioRedis.get(`external:${body.state}`)
-      : undefined;
-
-    if (details) {
-      await ioRedis.del(`external:${body.state}`);
-    }
-
-    const refresh = await ioRedis.get(`refresh:${body.state}`);
-    if (refresh) {
-      await ioRedis.del(`refresh:${body.state}`);
-    }
-
-    const onboarding = await ioRedis.get(`onboarding:${body.state}`);
-    if (onboarding) {
-      await ioRedis.del(`onboarding:${body.state}`);
+    if (isSupdanceSaasEnabled() && integration === 'youtube') {
+      await this._integrationService.assertHostedConnectionConsent(
+        integration, organizationId, connection.hostedConsentId
+      );
     }
 
     // the login that did a reconnect, the channel's root moves to it
@@ -140,7 +117,7 @@ export class NoAuthIntegrationsController {
         const auth = await integrationProvider.authenticate(
           {
             code: body.code,
-            codeVerifier: getCodeVerifier,
+            codeVerifier: integrationProvider.customFields ? 'none' : codeVerifier,
             refresh: body.refresh,
           },
           details ? JSON.parse(details) : undefined
@@ -234,7 +211,7 @@ export class NoAuthIntegrationsController {
     }
 
     if (
-      process.env.STRIPE_PUBLISHABLE_KEY &&
+      requiresSubscriptionLimits() &&
       org.isTrailing &&
       (await this._integrationService.checkPreviousConnections(
         org.id,
@@ -331,7 +308,7 @@ export class NoAuthIntegrationsController {
         expiresIn,
         username,
         refresh ? false : integrationProvider.isBetweenSteps,
-        body.refresh,
+        refresh,
         +body.timezone,
         details
           ? AuthService.fixedEncryption(details)
@@ -351,18 +328,15 @@ export class NoAuthIntegrationsController {
           (integrationProvider.oneTimeToken &&
           !(refresh && integrationProvider.reConnect)
             ? String(id)
-            : undefined)
+            : undefined),
+        scopes
       );
 
-    if (saas && integrationProvider.isBetweenSteps && !refresh) {
-      await bindSupdancePageSelection(ioRedis, body.state, createUpdate.id);
-    }
-
-    // lets the dashboard ask for a reconnect when a feature needs more
-    if (scopes) {
-      await this._integrationService
-        .saveScopes(org.id, createUpdate.id, scopes)
-        .catch(() => {});
+    if (createUpdate.inBetweenSteps && !refresh) {
+      await registerPageSelection(ioRedis, body.state, {
+        integrationId: createUpdate.id,
+        organizationId: org.id,
+      });
     }
 
     this._refreshIntegrationService
@@ -371,7 +345,6 @@ export class NoAuthIntegrationsController {
         console.log(err);
       });
 
-    const webhookUrl = await ioRedis.get(`webhookUrl:${body.state}`);
     if (webhookUrl) {
       try {
         await fetch(webhookUrl, {
@@ -387,12 +360,6 @@ export class NoAuthIntegrationsController {
         });
       } catch (err) {}
 
-      await ioRedis.del(`webhookUrl:${body.state}`);
-    }
-
-    const returnURL = await ioRedis.get(`redirect:${body.state}`);
-    if (returnURL) {
-      await ioRedis.del(`redirect:${body.state}`);
     }
 
     // Several pages can be picked: the picker marks the pages that are
@@ -435,7 +402,7 @@ export class NoAuthIntegrationsController {
 
     return {
       ...safeIntegration,
-      onboarding: onboarding === 'true',
+      onboarding: onboarding === true,
       pages,
       ...(integrationProvider.multiAdd ? { multiAdd: true, maxNew } : {}),
       ...(returnURL ? { returnURL } : {}),
@@ -448,30 +415,25 @@ export class NoAuthIntegrationsController {
   @Throttle({ default: { limit: 30, ttl: 3600000 } })
   @Post('/public/provider/:id/connect')
   async saveProviderPage(@Param('id') id: string, @Body() body: any) {
-    if (!body.state) {
-      throw new Error('Invalid state');
+    const saas = isSupdanceSaasEnabled();
+    const selection = saas
+      ? await consumePageSelection(ioRedis, body.state, id)
+      : await loadPageSelection(ioRedis, body.state, id);
+    if (!selection) {
+      throw new HttpException(
+        'This page selection expired or was already used',
+        400
+      );
     }
-
-    const organization = isSupdanceSaasEnabled()
-      ? await consumeSupdancePageSelection(ioRedis, body.state, id)
-      : await ioRedis.get(`organization:${body.state}`);
-    if (!organization) {
-      if (isSupdanceSaasEnabled()) {
-        throw new HttpException(
-          'This page selection expired or was already used',
-          400
-        );
-      }
-      throw new Error('Organization not found');
-    }
-
-    const org = await this._organizationService.getOrgById(organization);
-    if (isSupdanceSaasEnabled() && (!org || org.deletedAt)) {
-      throw new HttpException('Organization not found', 400);
+    const org = await this._organizationService.getOrgById(
+      selection.organizationId
+    );
+    if (!org || org.deletedAt) {
+      throw new HttpException('Organization not found', 404);
     }
 
     if (Array.isArray(body.pages)) {
-      return this._integrationService.saveProviderPages(
+      const result = await this._integrationService.saveProviderPages(
         org.id,
         id,
         body.pages,
@@ -482,9 +444,13 @@ export class NoAuthIntegrationsController {
             ])
           ).can(AuthorizationActions.Create, Sections.CHANNEL)
       );
+      if (!saas) await clearPageSelection(ioRedis, body.state);
+      return result;
     }
 
-    return this._integrationService.saveProviderPage(org.id, id, body);
+    const result = await this._integrationService.saveProviderPage(org.id, id, body);
+    if (!saas) await clearPageSelection(ioRedis, body.state);
+    return result;
   }
 
   // The page of a connect link (POST /public/v1/integrations/connect), the
@@ -498,12 +464,14 @@ export class NoAuthIntegrationsController {
   @UseGuards(ThrottlerRealIpGuard)
   @Throttle({ default: { limit: 30, ttl: 3600000 } })
   @Post('/public/connect/:token')
-  async startConnectLink(@Param('token') token: string) {
+  async startConnectLink(
+    @Param('token') token: string,
+    @Body('acceptedPolicy') acceptedPolicy?: unknown
+  ) {
     // There is no org on the request for @CheckPolicies, and the link can be
     // older than the last channel the plan allows (or come from the MCP)
-    const org = await this._organizationService.getOrgById(
-      await this._integrationService.getConnectLinkOrganization(token)
-    );
+    const context = await this._integrationService.getConnectLinkContext(token);
+    const org = await this._organizationService.getOrgById(context.org);
     if (!org || org.deletedAt) {
       throw new HttpException(
         'This connection link expired, please ask for a new one',
@@ -515,7 +483,8 @@ export class NoAuthIntegrationsController {
       org.id,
       org.createdAt,
       'USER',
-      [[AuthorizationActions.Create, Sections.CHANNEL]]
+      [[AuthorizationActions.Create, Sections.CHANNEL]],
+      context.refresh
     );
     if (!ability.can(AuthorizationActions.Create, Sections.CHANNEL)) {
       throw new HttpException(
@@ -524,7 +493,7 @@ export class NoAuthIntegrationsController {
       );
     }
 
-    return this._integrationService.startConnectLink(token);
+    return this._integrationService.startConnectLink(token, acceptedPolicy);
   }
 
   @Post('/extension-refresh')

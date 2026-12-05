@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 
 import { Injectable } from '@nestjs/common';
-import { isSupdanceManagedProvider } from '@gitroom/helpers/configuration/supdance-saas.configuration';
+import { isSupdanceManagedProvider, usesStoredChannelConfig, supdanceManagedProviderCredentials } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { XProvider } from '@gitroom/nestjs-libraries/integrations/social/x.provider';
 import { SocialProvider } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { LinkedinProvider } from '@gitroom/nestjs-libraries/integrations/social/linkedin.provider';
@@ -40,6 +40,18 @@ import { SkoolProvider } from '@gitroom/nestjs-libraries/integrations/social/sko
 import { WhopProvider } from '@gitroom/nestjs-libraries/integrations/social/whop.provider';
 import { MeweProvider } from '@gitroom/nestjs-libraries/integrations/social/mewe.provider';
 import { TumblrProvider } from '@gitroom/nestjs-libraries/integrations/social/tumblr.provider';
+
+// Only providers with deployment-level credentials belong here. Providers
+// configured by a user during connect continue to use their existing flow.
+const channelCredentials = new Map<string, readonly [string, string]>([
+  ['facebook', ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET']],
+  ['instagram', ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET']],
+  ['instagram-standalone', ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET']],
+  ['threads', ['THREADS_APP_ID', 'THREADS_APP_SECRET']],
+  ['tiktok', ['TIKTOK_CLIENT_ID', 'TIKTOK_CLIENT_SECRET']],
+  ['tiktok-business', ['TIKTOK_BUSINESS_CLIENT_ID', 'TIKTOK_BUSINESS_CLIENT_SECRET']],
+  ['youtube', ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET']],
+]);
 
 export const socialIntegrationList: Array<SocialAbstract & SocialProvider> = [
   new XProvider(),
@@ -82,6 +94,25 @@ export const socialIntegrationList: Array<SocialAbstract & SocialProvider> = [
 
 @Injectable()
 export class IntegrationManager {
+  getHostedChannelCatalog() {
+    return socialIntegrationList.map(p => {
+      const credentials = supdanceManagedProviderCredentials[p.identifier] || [];
+      const method = credentials.length ? 'managed-oauth' : p.isChromeExtension ? 'extension' :
+        p.customFields ? 'account-fields' : p.isWeb3 ? 'provider-flow' : 'unmanaged-oauth';
+      return {
+        identifier: p.identifier,
+        name: p.name,
+        method,
+        credentialSets: credentials,
+        scopes: p.scopes || [],
+        source: credentials.length > 0 && usesStoredChannelConfig() ? 'database-or-env' : 'environment',
+        configurable: credentials.length > 0 && usesStoredChannelConfig(),
+        openForNewConnections: credentials.length > 0 && !this.isHiddenProvider(p.identifier) && this.isProviderConfigured(p.identifier),
+        ...(p.identifier === 'dribbble' ? { limitation: 'reconnect-required' } : {}),
+      };
+    });
+  }
+
   // Both are env-driven so cloud and self-hosted instances can differ:
   // HIDDEN_PROVIDERS ("tiktok,x") hides providers from the add-channel screen,
   // MIGRATE_PROVIDERS ("tiktok:tiktok-business") routes a reconnect of the old
@@ -130,6 +161,16 @@ export class IntegrationManager {
       .map(([from]) => from);
   }
 
+  isProviderConfigured(identifier: string) {
+    if (usesStoredChannelConfig() && Object.prototype.hasOwnProperty.call(supdanceManagedProviderCredentials, identifier)) return isSupdanceManagedProvider(identifier);
+    const pair = identifier === 'x'
+      ? process.env.X_OAUTH2_CLIENT_ID || process.env.X_OAUTH2_CLIENT_SECRET
+        ? ['X_OAUTH2_CLIENT_ID', 'X_OAUTH2_CLIENT_SECRET']
+        : ['X_API_KEY', 'X_API_SECRET']
+      : channelCredentials.get(identifier);
+    return pair?.every((key) => !!process.env[key]?.trim()) ?? true;
+  }
+
   async getAllIntegrations() {
     return {
       social: await Promise.all(
@@ -138,6 +179,7 @@ export class IntegrationManager {
           .map(async (p) => ({
             name: p.name,
             identifier: p.identifier,
+            configured: this.isProviderConfigured(p.identifier),
             toolTip: p.toolTip,
             editor: p.editor,
             isExternal: !!p.externalUrl,
@@ -279,6 +321,7 @@ export class IntegrationManager {
       .filter(
         (p) =>
           !this.isHiddenProvider(p.identifier) &&
+          this.isProviderConfigured(p.identifier) &&
           !p.externalUrl &&
           !p.customFields &&
           !p.isWeb3 &&

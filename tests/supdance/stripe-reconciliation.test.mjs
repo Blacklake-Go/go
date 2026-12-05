@@ -151,6 +151,45 @@ test('a missing local entitlement cannot create another checkout while Stripe ca
   }
 });
 
+test('checkout rechecks Stripe after expiring a prior session', async () => {
+  let completed = false;
+  let created = false;
+  const result = await createSaasStripeCheckout({
+    customerId: 'cus_a',
+    loadSubscriptions: async () => (completed ? [subscription()] : []),
+    assertAvailable: () => {},
+    expirePending: async () => {
+      completed = true;
+    },
+    createCheckout: async () => {
+      created = true;
+    },
+    manageExisting: async () => 'portal',
+  });
+  assert.equal(result, 'portal');
+  assert.equal(created, false);
+});
+
+test('an uncertain expiration cannot start a replacement checkout', async () => {
+  let created = false;
+  await assert.rejects(
+    createSaasStripeCheckout({
+      customerId: 'cus_a',
+      loadSubscriptions: async () => [],
+      assertAvailable: () => {},
+      expirePending: async () => {
+        throw new Error('Session is no longer open');
+      },
+      createCheckout: async () => {
+        created = true;
+      },
+      manageExisting: async () => 'portal',
+    }),
+    /Session is no longer open/
+  );
+  assert.equal(created, false);
+});
+
 test('ended subscriptions permit a new checkout; another customer or service does not block it', async () => {
   let checkouts = 0;
   const result = await createSaasStripeCheckout({

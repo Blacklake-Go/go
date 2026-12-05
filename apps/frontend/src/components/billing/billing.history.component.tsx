@@ -2,6 +2,7 @@
 
 import React, { FC, useCallback, useMemo, useState } from 'react';
 import useSWR from 'swr';
+import { useVariables } from '@gitroom/react/helpers/variable.context';
 import clsx from 'clsx';
 import { capitalize } from 'lodash';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
@@ -77,9 +78,10 @@ const ActionLink: FC<{
   </a>
 );
 
-export const BillingHistory: FC<{ modal?: boolean }> = ({ modal }) => {
+export const BillingHistory: FC<{ modal?: boolean; standalone?: boolean }> = ({ modal, standalone }) => {
+  const { supdanceSaas } = useVariables();
   const t = useT();
-  const { data, isLoading, error } = useInvoices();
+  const { data, isLoading, error, mutate } = useInvoices();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
   const [visible, setVisible] = useState(PAGE_SIZE);
@@ -110,7 +112,7 @@ export const BillingHistory: FC<{ modal?: boolean }> = ({ modal }) => {
   const rows = useMemo(
     () =>
       (data || [])
-        .filter((invoice) => invoice.amount >= MIN_AMOUNT)
+        .filter((invoice) => supdanceSaas || invoice.amount >= MIN_AMOUNT)
         .map((invoice) => ({
           ...invoice,
           plan: invoice.tier
@@ -127,7 +129,7 @@ export const BillingHistory: FC<{ modal?: boolean }> = ({ modal }) => {
           endDate: formatDate(invoice.periodEnd),
           statusInfo: statuses[invoice.status] || statuses.void,
         })),
-    [data, statuses, t]
+    [data, statuses, t, supdanceSaas]
   );
 
   const filtered = useMemo(() => {
@@ -187,7 +189,9 @@ export const BillingHistory: FC<{ modal?: boolean }> = ({ modal }) => {
   const columns =
     'grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_88px] gap-x-[16px] items-center px-[16px]';
 
-  if (modal && !isLoading && !rows.length) {
+  if (standalone && error) return <p role="alert">暂时无法读取账单记录。 <button className="underline" onClick={() => void mutate()}>重新查询</button></p>;
+  if (standalone && isLoading) return <p role="status">正在读取账单…</p>;
+  if ((standalone || modal) && !isLoading && !rows.length) {
     return (
       <div className="text-center py-[20px] text-textItemBlur">
         {t('billing_no_invoices', 'No invoices yet')}
@@ -209,7 +213,7 @@ export const BillingHistory: FC<{ modal?: boolean }> = ({ modal }) => {
     >
       <div className="flex items-center gap-[12px] mobile:flex-col mobile:items-stretch">
         <div className="flex-1 text-[20px] font-[600]">
-          {!modal && t('billing_history', 'Billing History')}
+          {!modal && !standalone && t('billing_history', 'Billing History')}
         </div>
         <div className="flex items-center gap-[8px] mobile:flex-wrap">
           <div className="relative w-[240px] mobile:w-full">

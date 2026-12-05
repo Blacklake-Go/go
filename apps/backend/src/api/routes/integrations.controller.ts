@@ -4,12 +4,13 @@ import {
   Controller,
   Delete,
   Get,
+  HttpException,
+  HttpStatus,
   Param,
   Post,
   Put,
   Query,
 } from '@nestjs/common';
-import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
@@ -40,8 +41,9 @@ import { uniqBy } from 'lodash';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/automations/automation.service';
 import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
+import { registerOAuthState } from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
-import { bindSupdanceOAuthProvider } from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -260,7 +262,7 @@ export class IntegrationsController {
         .getAllowedSocialsIntegrations()
         .includes(integration)
     ) {
-      throw new Error('Integration not allowed');
+      throw new HttpException('Channel is unavailable for new connections', HttpStatus.FORBIDDEN);
     }
 
     // A provider migrated via MIGRATE_PROVIDERS reconnects through its target
@@ -273,6 +275,18 @@ export class IntegrationsController {
     const integrationProvider = this._integrationManager.getSocialIntegration(
       migrateTo || integration
     );
+
+    if (!this._integrationManager.isProviderConfigured(integrationProvider.identifier)) {
+      throw new HttpException('Channel setup is required', HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    if (isSupdanceSaasEnabled() && integrationProvider.identifier === 'youtube') {
+      return this._integrationService.createConnectLink(org.id, 'youtube', redirectUrl, {
+        refresh,
+        onboarding: onboarding === 'true',
+        allowNativeReturn: true,
+      });
+    }
 
     if (integrationProvider.externalUrl && !externalUrl) {
       throw new Error('Missing external url');
@@ -289,33 +303,14 @@ export class IntegrationsController {
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl(getExternalUrl);
 
-      if (refresh) {
-        await ioRedis.set(`refresh:${state}`, refresh, 'EX', 3600);
-      }
-
-      if (onboarding === 'true') {
-        await ioRedis.set(`onboarding:${state}`, 'true', 'EX', 3600);
-      }
-
-      if (redirectUrl) {
-        await ioRedis.set(`redirect:${state}`, redirectUrl, 'EX', 3600);
-      }
-
-      await ioRedis.set(`organization:${state}`, org.id, 'EX', 3600);
-      await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
-      if (isSupdanceSaasEnabled()) {
-        await bindSupdanceOAuthProvider(
-          ioRedis,
-          state,
-          integrationProvider.identifier
-        );
-      }
-      await ioRedis.set(
-        `external:${state}`,
-        JSON.stringify(getExternalUrl),
-        'EX',
-        3600
-      );
+      await registerOAuthState(ioRedis, integrationProvider.identifier, state, {
+        organizationId: org.id,
+        codeVerifier,
+        refresh,
+        onboarding: onboarding === 'true',
+        returnURL: redirectUrl,
+        details: getExternalUrl && JSON.stringify(getExternalUrl),
+      });
 
       return { url };
     } catch (err) {
@@ -515,17 +510,11 @@ export class IntegrationsController {
     @GetOrgFromRequest() org: Organization,
     @Body('id') id: string
   ) {
-    const isTherePosts = await this._integrationService.getPostsForChannel(
+    return this._integrationService.deleteChannel(
       org.id,
-      id
+      id,
+      (group) => this._postService.deletePost(org.id, group)
     );
-    if (isTherePosts.length) {
-      for (const post of isTherePosts) {
-        this._postService.deletePost(org.id, post.group).catch((err) => {});
-      }
-    }
-
-    return this._integrationService.deleteChannel(org.id, id);
   }
 
   @Get('/plug/list')

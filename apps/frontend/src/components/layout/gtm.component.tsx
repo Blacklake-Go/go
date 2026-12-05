@@ -11,7 +11,7 @@ export const TrialTracker: FC = () => {
   useEffect(() => {
     if (
       typeof window === 'undefined' ||
-      !user?.id ||
+      !user?.id || !user.isTrailing ||
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-expect-error
       !window.gtag ||
@@ -22,8 +22,10 @@ export const TrialTracker: FC = () => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('trialStart') !== 'true') return;
     const key = `gtm_start_trial_${user?.id}`;
-    if (localStorage.getItem(key)) return;
-    localStorage.setItem(key, '1');
+    try {
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, '1');
+    } catch { return; }
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-expect-error
     gtag('event', 'conversion', {

@@ -1,3 +1,4 @@
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { Injectable } from '@nestjs/common';
 import {
   Activity,
@@ -34,6 +35,15 @@ import {
   PublishedWithError,
   RefreshToken,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+
+import { EncryptionService } from '@gitroom/nestjs-libraries/services/encryption.service';
+import { PostDispatchClaim } from '@gitroom/helpers/utils/post.dispatch';
+import {
+  protectWorkflowIntegration,
+  protectWorkflowRefresh,
+  protectYoutubePending,
+  readYoutubePending,
+} from './workflow.credentials';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 function slimPost(post: any) {
@@ -105,12 +115,16 @@ export class PostActivity {
     private _refreshIntegrationService: RefreshIntegrationService,
     private _webhookService: WebhooksService,
     private _temporalService: TemporalService,
-    private _subscriptionService: SubscriptionService
+    private _subscriptionService: SubscriptionService,
+    private _encryptionService: EncryptionService
   ) {}
 
   @ActivityMethod()
   async getIntegrationById(orgId: string, id: string) {
-    return this._integrationService.getIntegrationById(orgId, id);
+    return protectWorkflowIntegration(
+      this._encryptionService,
+      await this._integrationService.getIntegrationById(orgId, id)
+    );
   }
 
   @ActivityMethod()
@@ -119,13 +133,13 @@ export class PostActivity {
     for (const post of list) {
       // the list can be long, the post may have been published since it was loaded
       const current = await this._postService.getPostState(post.id);
-      if (current?.state !== 'QUEUE') {
+      if (current?.state !== 'QUEUE' || current.dispatchRevision) {
         continue;
       }
 
       await this._temporalService.client
         .getRawClient()
-        .workflow.signalWithStart('postWorkflowV112', {
+        .workflow.signalWithStart('postWorkflowV115', {
           workflowId: `post_${post.id}`,
           taskQueue: 'main',
           signal: 'poke',
@@ -155,13 +169,45 @@ export class PostActivity {
   }
 
   @ActivityMethod()
-  async updatePost(id: string, postId: string, releaseURL: string) {
-    await this._postService.updatePost(id, postId, releaseURL);
+  async updatePost(id: string, postId: string, releaseURL: string, claim?: PostDispatchClaim) {
+    if (!(await this._postService.updatePost(id, postId, releaseURL, claim))) {
+      throw new BadBody('', '{}', '{}', 'The scheduled post changed before its receipt was saved');
+    }
+  }
+
+  @ActivityMethod()
+  async dispatchScheduledPosts() {
+    return this._postService.dispatchScheduledPosts();
+  }
+
+  @ActivityMethod()
+  async claimScheduledPost(orgId: string, claim: PostDispatchClaim) {
+    return this._postService.claimDispatch(claim.postId, orgId, claim.revision, claim.runId);
+  }
+
+  @ActivityMethod()
+  async finishScheduledPost(orgId: string, claim: PostDispatchClaim, repeatAt?: number) {
+    return this._postService.finishDispatch(
+      claim.postId, orgId, claim.revision, claim.runId, repeatAt
+    );
+  }
+
+  private async assertDispatchIsCurrent(claim?: PostDispatchClaim, legacyPostId?: string) {
+    const legacy = !claim && legacyPostId
+      ? await this._postService.getPostState(legacyPostId)
+      : undefined;
+    const permitted = claim
+      ? await this._postService.canPublishDispatch(claim)
+      : !legacyPostId || (legacy && !legacy.dispatchRevision &&
+        (legacy.state === 'QUEUE' || legacy.state === 'PUBLISHED'));
+    if (!permitted) {
+      throw new BadBody('', '{}', '{}', 'This scheduled post or channel has changed');
+    }
   }
 
   @ActivityMethod()
   async getPost(orgId: string, postId: string) {
-    if (process.env.STRIPE_SECRET_KEY) {
+    if (isSupdanceSaasEnabled() || process.env.STRIPE_SECRET_KEY) {
       const subscription = await this._subscriptionService.getSubscription(
         orgId
       );
@@ -170,16 +216,22 @@ export class PostActivity {
       }
     }
     const post = await this._postService.getPostById(postId, orgId);
-    if (post.deletedAt) {
+    if (!post || post.deletedAt) {
       return false;
     }
 
-    return reanchorInterval(post);
+    return reanchorInterval({
+      ...post,
+      integration: await protectWorkflowIntegration(
+        this._encryptionService,
+        post.integration
+      ),
+    });
   }
 
   @ActivityMethod()
   async getPostsList(orgId: string, postId: string) {
-    if (process.env.STRIPE_SECRET_KEY) {
+    if (isSupdanceSaasEnabled() || process.env.STRIPE_SECRET_KEY) {
       const subscription = await this._subscriptionService.getSubscription(
         orgId
       );
@@ -199,7 +251,18 @@ export class PostActivity {
 
     // only the root drives the pre-publish sleep and the repeat schedule,
     // the rest are comments
-    const [root, ...comments] = getPosts.map(slimPost);
+    const [root, ...comments] = await Promise.all(
+      getPosts.map(async (post) => {
+        const slim = slimPost(post);
+        if (slim.integration) {
+          slim.integration = await protectWorkflowIntegration(
+            this._encryptionService,
+            slim.integration
+          );
+        }
+        return slim;
+      })
+    );
     return [reanchorInterval(root), ...comments];
   }
 
@@ -217,8 +280,10 @@ export class PostActivity {
     postId: string,
     lastPostId: string | undefined,
     integration: Integration,
-    posts: Post[]
+    posts: Post[],
+    claim?: PostDispatchClaim
   ) {
+    await this.assertDispatchIsCurrent(claim);
     integration = await this._integrationService.decryptTokens(integration);
 
     // kept only for in-flight postWorkflowV108 runs, which set a
@@ -276,8 +341,8 @@ export class PostActivity {
   // finalizePost. Older workflow versions keep calling `postSocial` and get
   // the old blocking behavior.
   @ActivityMethod()
-  async postSocialPending(integration: Integration, posts: Post[]) {
-    return this.postSocialInternal(integration, posts, true);
+  async postSocialPending(integration: Integration, posts: Post[], claim?: PostDispatchClaim) {
+    return this.postSocialInternal(integration, posts, true, claim);
   }
 
   // For the providers with refreshRepeat: a token the platform rejects on the
@@ -383,8 +448,10 @@ export class PostActivity {
   private async postSocialInternal(
     integration: Integration,
     posts: Post[],
-    allowPending: boolean
+    allowPending: boolean,
+    claim?: PostDispatchClaim
   ) {
+    await this.assertDispatchIsCurrent(claim, posts[0]?.id);
     // The channel still holds the account id of the login step: no page was
     // selected, so the platform would reject the post. Thrown as BadBody so
     // every workflow version - frozen once on main - fails the post with this
@@ -430,7 +497,7 @@ export class PostActivity {
     // the ones on their own HTTP client (x, youtube, bluesky) are still
     // narrowed down to the step they hung on.
     setHeartbeatDetails('subscription lookup');
-    if (process.env.STRIPE_SECRET_KEY) {
+    if (isSupdanceSaasEnabled() || process.env.STRIPE_SECRET_KEY) {
       const subscription = await this._subscriptionService.getSubscription(
         integration.organizationId
       );
@@ -511,7 +578,15 @@ export class PostActivity {
       /**empty**/
     }
 
-    return postNow;
+    return Promise.all(
+      postNow.map((result) =>
+        protectYoutubePending(
+          this._encryptionService,
+          integration.providerIdentifier,
+          result
+        )
+      )
+    );
   }
 
   @ActivityMethod()
@@ -521,24 +596,45 @@ export class PostActivity {
       integration.providerIdentifier
     );
 
-    return this.handleDisconnect(integration, () =>
-      getIntegration.checkPostStatus(integration.token, pendingData, integration)
+    const data = await readYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      pendingData
+    );
+    const result = await this.handleDisconnect(integration, () =>
+      getIntegration.checkPostStatus(integration.token, data, integration)
+    );
+    return protectYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      result
     );
   }
 
   @ActivityMethod()
-  async finalizePost(integration: Integration, pendingData: any) {
+  async finalizePost(integration: Integration, pendingData: any, claim?: PostDispatchClaim) {
+    await this.assertDispatchIsCurrent(claim);
     integration = await this._integrationService.decryptTokens(integration);
     const getIntegration = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
     );
+    const data = await readYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      pendingData
+    );
 
-    return withHeartbeat(() =>
+    const result = await withHeartbeat(() =>
       this.handleDisconnect(integration, () =>
         this.refreshAndRepeat(integration, (current) =>
-          getIntegration.finalizePost(current.token, pendingData, current)
+          getIntegration.finalizePost(current.token, data, current)
         )
       )
+    );
+    return protectYoutubePending(
+      this._encryptionService,
+      integration.providerIdentifier,
+      result
     );
   }
 
@@ -571,8 +667,8 @@ export class PostActivity {
   }
 
   @ActivityMethod()
-  async changeState(id: string, state: State, err?: any, body?: any) {
-    await this._postService.changeState(id, state, err, body);
+  async changeState(id: string, state: State, err?: any, body?: any, claim?: PostDispatchClaim) {
+    await this._postService.changeState(id, state, err, body, claim ?? null);
   }
 
   @ActivityMethod()
@@ -688,7 +784,7 @@ export class PostActivity {
         await timer(10000);
       }
 
-      return refresh;
+      return protectWorkflowRefresh(this._encryptionService, refresh);
     } catch (err) {
       await this._refreshIntegrationService.setBetweenSteps(
         integration,
@@ -733,7 +829,7 @@ export class PostActivity {
         await timer(10000);
       }
 
-      return refresh;
+      return protectWorkflowRefresh(this._encryptionService, refresh);
     } catch (err) {
       await this._refreshIntegrationService.setBetweenSteps(
         integration,

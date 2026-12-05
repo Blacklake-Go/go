@@ -1,0 +1,23 @@
+ARG RELEASE_IMAGE
+FROM ${RELEASE_IMAGE} AS release
+
+# This exact amd64 base is already stored on the existing Supdance Go host.
+FROM ghcr.io/gitroomhq/postiz-app@sha256:f630bbb79150dff090b5d5846c91cbfc5cd4e88ded2fb5b28c257ce05dd8d30f AS dist
+ARG NEXT_PUBLIC_VERSION
+ENV NEXT_PUBLIC_VERSION=$NEXT_PUBLIC_VERSION
+WORKDIR /app
+
+COPY --from=release /app/pnpm-lock.yaml /tmp/supdance-release-lock.yaml
+RUN cmp /app/pnpm-lock.yaml /tmp/supdance-release-lock.yaml \
+ && test "$(node --version)" = "v22.23.4" \
+ && test "$(pnpm --version)" = "10.6.1" \
+ && rm -rf /tmp/supdance-release-lock.yaml /app/apps /app/libraries /app/node_modules/.prisma/client
+
+COPY --from=release /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml /app/.npmrc ./
+COPY --from=release /app/apps ./apps
+COPY --from=release /app/libraries ./libraries
+COPY --from=release /app/node_modules/.prisma/client ./node_modules/.prisma/client
+COPY --from=release /etc/nginx/nginx.conf /etc/nginx/nginx.conf
+
+EXPOSE 5000
+CMD ["sh", "-c", "nginx && pnpm run pm2"]

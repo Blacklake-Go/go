@@ -1,7 +1,7 @@
 import { FC, useCallback, useState } from 'react';
 import dayjs from 'dayjs';
 import clsx from 'clsx';
-import { Calendar, TimeInput } from '@mantine/dates';
+import { Calendar } from '@mantine/dates';
 import { useClickOutside } from '@mantine/hooks';
 import { Button } from '@gitroom/react/form/button';
 import { isUSCitizen } from './isuscitizen.utils';
@@ -71,19 +71,13 @@ export const DatePickerPanel: FC<{
   const t = useT();
   const [month, setMonth] = useState(toPickerDate(date));
 
-  // the pickers give machine-local dates, so their wall clock is read with
-  // plain dayjs and then placed in the user's timezone
   const changeDate = useCallback(
-    (type: 'date' | 'time') => (day: Date) => {
+    (day: Date) => {
       onChange(
-        newDayjs(
-          type === 'time'
-            ? date.format('YYYY-MM-DD') + ' ' + dayjs(day).format('HH:mm:ss')
-            : dayjs(day).format('YYYY-MM-DD') + ' ' + date.format('HH:mm:ss')
-        )
+        newDayjs(dayjs(day).format('YYYY-MM-DD') + ' ' + date.format('HH:mm:ss'))
       );
     },
-    [date]
+    [date, onChange]
   );
 
   const changeTime = useCallback(
@@ -147,7 +141,7 @@ export const DatePickerPanel: FC<{
             onMonthChange={setMonth}
             onChange={(day) => {
               setMonth(day);
-              changeDate('date')(day);
+              changeDate(day);
             }}
             value={toPickerDate(date)}
             dayClassName={(day, modifiers) =>
@@ -236,7 +230,7 @@ export const DatePickerPanel: FC<{
   return (
     <>
       <Calendar
-        onChange={changeDate('date')}
+        onChange={changeDate}
         value={toPickerDate(date)}
         dayClassName={(date, modifiers) => {
           if (modifiers.weekend) {
@@ -256,17 +250,20 @@ export const DatePickerPanel: FC<{
           calendarHeaderLevel: 'text-textColor hover:bg-third', // cell: 'child:!text-textColor'
         }}
       />
-      <TimeInput
-        onChange={changeDate('time')}
-        format={isUSCitizen() ? '12' : '24'}
-        label="Pick time"
-        classNames={{
-          label: 'text-textColor py-[12px]',
-          input:
-            'bg-sixth h-[40px] border border-tableBorder text-textColor rounded-[4px] outline-none',
-        }}
-        defaultValue={toPickerDate(date)}
-      />
+      <label className="flex flex-col gap-2 py-[12px] text-textColor">
+        {t('label_pick_time', 'Pick time')}
+        <input
+          type="time"
+          value={date.format('HH:mm')}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            if (value) {
+              onChange(newDayjs(date.format('YYYY-MM-DD') + ' ' + value + ':00'));
+            }
+          }}
+          className="h-[40px] rounded-[4px] border border-tableBorder bg-sixth px-2 text-textColor"
+        />
+      </label>
     </>
   );
 };

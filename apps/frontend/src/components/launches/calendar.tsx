@@ -1218,6 +1218,8 @@ export const CalendarItem: FC<{
   display: 'day' | 'week' | 'month';
   showTime?: boolean;
   post: Post & {
+    outcomeUnconfirmed?: boolean;
+    awaitingPlatformAction?: boolean;
     integration: Integration;
     tags: {
       tag: Tags;
@@ -1240,6 +1242,10 @@ export const CalendarItem: FC<{
     missingRelease,
     openPost,
   } = props;
+  const outcomeUnconfirmed = state === 'ERROR' && post.outcomeUnconfirmed === true;
+  const awaitingPlatformAction = post.awaitingPlatformAction === true;
+  const inboxLabel = t('post_tiktok_inbox', 'Sent to TikTok inbox');
+  const unconfirmedLabel = t('post_outcome_unconfirmed', 'Needs verification');
   const { disableXAnalytics } = useVariables();
   const user = useUser();
   const brandMark = isBrandMark(post.integration?.providerIdentifier);
@@ -1253,6 +1259,7 @@ export const CalendarItem: FC<{
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
+      canDrag: !outcomeUnconfirmed && !awaitingPlatformAction,
       item: {
         id: post.id,
         interval: !!post.intervalInDays,
@@ -1262,7 +1269,7 @@ export const CalendarItem: FC<{
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    []
+    [outcomeUnconfirmed, awaitingPlatformAction]
   );
   return (
     <div
@@ -1271,14 +1278,16 @@ export const CalendarItem: FC<{
       className={clsx(
         'w-full flex h-full flex-1 flex-col group',
         'relative',
-        state === 'ERROR' && 'rounded-[10px] ring-2 ring-red-500',
-        state === 'PUBLISHED' && 'rounded-[10px] ring-2 ring-green-500'
+        state === 'ERROR' && !outcomeUnconfirmed && 'rounded-[10px] ring-2 ring-red-500',
+        outcomeUnconfirmed && 'rounded-[10px] ring-2 ring-amber-500',
+        awaitingPlatformAction && 'rounded-[10px] ring-2 ring-sky-500',
+        state === 'PUBLISHED' && !awaitingPlatformAction && 'rounded-[10px] ring-2 ring-green-500'
       )}
       style={{
         opacity,
       }}
     >
-      {state === 'ERROR' && (
+      {state === 'ERROR' && !outcomeUnconfirmed && (
         <div
           className={clsx(
             'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer',
@@ -1291,7 +1300,33 @@ export const CalendarItem: FC<{
           !
         </div>
       )}
-      {state === 'PUBLISHED' && (
+      {outcomeUnconfirmed && (
+        <span
+          className="absolute -top-[6px] -start-[6px] z-20 min-w-[18px] rounded-full bg-amber-500 px-1 text-center text-[11px] font-semibold text-black"
+          role="status"
+          aria-label={unconfirmedLabel}
+          title={t('post_outcome_check_platform', 'Check the platform before posting again')}
+        >
+          <span className={display === 'month' ? 'mobile:hidden' : ''}>{unconfirmedLabel}</span>
+          {display === 'month' && <span aria-hidden="true" className="hidden mobile:inline">?</span>}
+        </span>
+      )}
+      {awaitingPlatformAction && (
+        <button
+          type="button"
+          className="absolute -top-[6px] -start-[6px] z-20 min-w-[18px] rounded-full bg-sky-500 px-1 text-center text-[11px] font-semibold text-black"
+          aria-label={inboxLabel}
+          title={t('post_tiktok_inbox_action', 'Finish publishing in the TikTok app')}
+          onClick={(event) => {
+            event.stopPropagation();
+            openPost();
+          }}
+        >
+          <span className={display === 'month' ? 'mobile:hidden' : ''}>{inboxLabel}</span>
+          {display === 'month' && <span aria-hidden="true" className="hidden mobile:inline">↗</span>}
+        </button>
+      )}
+      {state === 'PUBLISHED' && !awaitingPlatformAction && (
         <div
           className={clsx(
             'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-green-500 flex items-center justify-center text-white text-[11px] font-bold',
@@ -1384,15 +1419,17 @@ export const CalendarItem: FC<{
         >
           <Preview />
         </div>
-        <div
-          className={clsx(
-            'hidden group-hover:block hover:underline cursor-pointer',
-            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-          )}
-          onClick={duplicatePost}
-        >
-          <Duplicate />
-        </div>
+        {!outcomeUnconfirmed && !awaitingPlatformAction && (
+          <div
+            className={clsx(
+              'hidden group-hover:block hover:underline cursor-pointer',
+              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+            )}
+            onClick={duplicatePost}
+          >
+            <Duplicate />
+          </div>
+        )}
         <div
           className={clsx(
             'hidden group-hover:block hover:underline cursor-pointer text-red-500',

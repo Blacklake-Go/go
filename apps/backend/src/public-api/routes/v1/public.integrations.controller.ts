@@ -54,15 +54,15 @@ import { PostValidationException } from '@gitroom/backend/api/routes/posts.valid
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
 import { SuperAdminGuard } from '@gitroom/backend/services/auth/super.admin.guard';
 import { timer } from '@gitroom/helpers/utils/timer';
-import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { GetOrgActivityDto } from '@gitroom/nestjs-libraries/dtos/analytics/get.org.activity.dto';
 import { ResetCreditsDto } from '@gitroom/nestjs-libraries/dtos/billing/reset.credits.dto';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import dayjs from 'dayjs';
+import { registerOAuthState } from '@gitroom/nestjs-libraries/integrations/oauth.connection.state';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
-import { bindSupdanceOAuthProvider } from '@gitroom/nestjs-libraries/integrations/supdance-oauth-state';
 
 @ApiTags('Public API')
 @Controller('/public/v1')
@@ -382,34 +382,28 @@ export class PublicIntegrationsController {
       );
     }
 
+    if (isSupdanceSaasEnabled() && integrationProvider.identifier === 'youtube') {
+      const existing = refresh
+        ? await this._integrationService.getIntegrationById(org.id, refresh)
+        : undefined;
+      return this._integrationService.createConnectLink(org.id, 'youtube', undefined, {
+        refresh: existing?.internalId || refresh,
+      });
+    }
+
     try {
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl();
 
-      if (refresh) {
-        // The callback matches the channel by its provider account id, while
-        // API callers only know the integration id.
-        const existing = await this._integrationService.getIntegrationById(
-          org.id,
-          refresh
-        );
-        await ioRedis.set(
-          `refresh:${state}`,
-          existing?.internalId || refresh,
-          'EX',
-          3600
-        );
-      }
-
-      await ioRedis.set(`organization:${state}`, org.id, 'EX', 3600);
-      await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
-      if (isSupdanceSaasEnabled()) {
-        await bindSupdanceOAuthProvider(
-          ioRedis,
-          state,
-          integrationProvider.identifier
-        );
-      }
+      // Callers pass Postiz integration IDs. Providers use account IDs.
+      const existing = refresh
+        ? await this._integrationService.getIntegrationById(org.id, refresh)
+        : undefined;
+      await registerOAuthState(ioRedis, integrationProvider.identifier, state, {
+        organizationId: org.id,
+        codeVerifier,
+        refresh: existing?.internalId || refresh,
+      });
 
       return { url };
     } catch (err) {
@@ -597,17 +591,11 @@ export class PublicIntegrationsController {
     @Param('id') id: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const isTherePosts = await this._integrationService.getPostsForChannel(
+    return this._integrationService.deleteChannel(
       org.id,
-      id
+      id,
+      (group) => this._postsService.deletePost(org.id, group)
     );
-    if (isTherePosts.length) {
-      for (const post of isTherePosts) {
-        this._postsService.deletePost(org.id, post.group).catch(() => {});
-      }
-    }
-
-    return this._integrationService.deleteChannel(org.id, id);
   }
 
   @Get('/integration-settings/:id')

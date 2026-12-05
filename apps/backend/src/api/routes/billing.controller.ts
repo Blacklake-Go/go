@@ -1,5 +1,7 @@
 import {
+  BadRequestException,
   Body,
+  Header,
   Controller,
   Get,
   HttpException,
@@ -55,11 +57,13 @@ export class BillingController {
   }
 
   @Get('/check/:id')
+  @Header('Cache-Control', 'private, no-store')
   @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async checkId(
     @GetOrgFromRequest() org: Organization,
     @Param('id') body: string
   ) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(body)) throw new BadRequestException('Invalid checkout reference');
     return {
       status: await (await this.provider(org)).checkSubscription(org.id, body),
     };
@@ -153,6 +157,7 @@ export class BillingController {
   }
 
   @Post('/sync')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async sync(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -169,7 +174,7 @@ export class BillingController {
       if (e instanceof HttpException) {
         throw e;
       }
-      throw new HttpException((e as Error)?.message || 'Sync failed', 400);
+      throw new HttpException('Subscription sync unavailable', 503);
     }
   }
 
@@ -183,6 +188,7 @@ export class BillingController {
   }
 
   @Get('/invoices')
+  @Header('Cache-Control', 'private, no-store')
   @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async getInvoices(@GetOrgFromRequest() org: Organization) {
     return (await this.provider(org)).getInvoices(org.id);

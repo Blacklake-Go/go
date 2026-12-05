@@ -1,6 +1,7 @@
+import { requiresSubscriptionLimits } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { Role, ShortLinkPreference, SubscriptionTier } from '@prisma/client';
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
@@ -443,7 +444,7 @@ export class OrganizationRepository {
       });
 
     if (
-      process.env.STRIPE_PUBLISHABLE_KEY &&
+      requiresSubscriptionLimits() &&
       checkForSubscription?.subscription?.subscriptionTier ===
         SubscriptionTier.STANDARD
     ) {
@@ -511,6 +512,14 @@ export class OrganizationRepository {
         },
       },
     });
+  }
+
+  async getHostedBillingOwner(customerId: string) {
+    const matches = await this._organization.model.organization.findMany({
+      where: { paymentId: customerId }, take: 2, select: { id: true, deletedAt: true },
+    });
+    if (matches.length > 1) throw new ConflictException('Ambiguous billing ownership');
+    return matches[0];
   }
 
   getOrgByCustomerId(customerId: string) {

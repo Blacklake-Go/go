@@ -1,3 +1,4 @@
+import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
 import {
   AuthTokenDetails,
   PostDetails,
@@ -39,6 +40,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+    const appCredentials = await readChannelCredentials('kick');
     const response = await this.fetch('https://id.kick.com/oauth/token', {
       method: 'POST',
       headers: {
@@ -46,8 +48,8 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
       },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
-        client_id: process.env.KICK_CLIENT_ID!,
-        client_secret: process.env.KICK_SECRET!,
+        client_id: appCredentials.KICK_CLIENT_ID!,
+        client_secret: appCredentials.KICK_SECRET!,
         refresh_token: refreshToken,
       }),
     });
@@ -69,6 +71,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
+    const appCredentials = await readChannelCredentials('kick', true);
     const state = makeSecureId(32);
     const { codeVerifier, codeChallenge } = this.generatePKCE();
 
@@ -77,7 +80,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
     const url =
       `https://id.kick.com/oauth/authorize` +
       `?response_type=code` +
-      `&client_id=${process.env.KICK_CLIENT_ID}` +
+      `&client_id=${appCredentials.KICK_CLIENT_ID}` +
       `&redirect_uri=${encodeURIComponent(redirectUri)}` +
       `&scope=${encodeURIComponent(this.scopes.join(' '))}` +
       `&state=${state}` +
@@ -96,6 +99,7 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const appCredentials = await readChannelCredentials('kick');
     const redirectUri = `${process.env.FRONTEND_URL}/integrations/social/kick${
       params.refresh ? `?refresh=${params.refresh}` : ''
     }`;
@@ -107,8 +111,8 @@ export class KickProvider extends SocialAbstract implements SocialProvider {
       },
       body: new URLSearchParams({
         grant_type: 'authorization_code',
-        client_id: process.env.KICK_CLIENT_ID!,
-        client_secret: process.env.KICK_SECRET!,
+        client_id: appCredentials.KICK_CLIENT_ID!,
+        client_secret: appCredentials.KICK_SECRET!,
         redirect_uri: redirectUri,
         code: params.code,
         code_verifier: params.codeVerifier,

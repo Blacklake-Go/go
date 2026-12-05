@@ -4,6 +4,7 @@
 import {
   getSupdanceConnectableProviders,
   getSupdanceSaasConfigurationIssues,
+  isSupdanceOperatorSetup,
   isSupdanceSaasEnabled,
 } from '../libraries/helpers/src/configuration/supdance-saas.configuration.ts';
 
@@ -13,6 +14,7 @@ console.log(
     {
       mode: isSupdanceSaasEnabled() ? 'saas' : 'self-hosted',
       configurationReady: issues.length === 0,
+      operatorSetup: isSupdanceOperatorSetup(),
       managedProviders: isSupdanceSaasEnabled()
         ? getSupdanceConnectableProviders()
         : [],
