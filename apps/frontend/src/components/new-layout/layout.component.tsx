@@ -78,6 +78,8 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   if (!user) return null;
   const billingReturn = supdanceSaas && pathname === '/billing' &&
     (searchParams.get('view') === 'history' || searchParams.get('cancel') === 'true');
+  const operatorSettings = supdanceSaas && user.isSuperAdmin === true && !user.impersonate &&
+    (pathname === '/admin/channels' || pathname === '/admin/payments');
 
   return (
     <ContextWrapper user={user}>
@@ -117,7 +119,7 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
                   <nav className="flex gap-4"><a className="underline" href="/launches">返回工作区</a>
                     <a className="underline" href={searchParams.get('period') === 'YEARLY' ? '/pricing?period=YEARLY' : '/pricing'}>查看订阅方案</a></nav>
                 </main>
-              ) : user.tier === 'FREE' && isGeneral && billingEnabled ? (
+              ) : !operatorSettings && user.tier === 'FREE' && isGeneral && billingEnabled ? (
                 <FirstBillingComponent />
               ) : (
                 <>

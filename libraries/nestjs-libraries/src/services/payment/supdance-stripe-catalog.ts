@@ -32,17 +32,26 @@ export async function checkStripeMerchant(stripe: Stripe, env: NodeJS.ProcessEnv
   if (!keyMode || keyMode !== mode || publicMode !== mode) return { environment, status: 'environment' };
   try {
     const merchant = await stripe.accounts.retrieve({}, readOptions);
-    return { environment, status: merchant.id === env.STRIPE_ACCOUNT_ID ? 'verified' : 'wrong-merchant' };
+    if (merchant.id !== env.STRIPE_ACCOUNT_ID) return { environment, status: 'wrong-merchant' };
+    return {
+      environment,
+      status: 'verified',
+      livePaymentsEnabled: merchant.charges_enabled === true && merchant.payouts_enabled === true,
+    };
   } catch {
     return { environment, status: 'merchant-unavailable' };
   }
 }
 
 export async function inspectStripeCatalog(stripe: Stripe, env: NodeJS.ProcessEnv = process.env) {
-  const merchant = await checkStripeMerchant(stripe, env);
+  const { livePaymentsEnabled, ...merchant } = await checkStripeMerchant(stripe, env);
   const rows = slots.map(slot => ({ ...slot, status: 'unchecked', priceId: '', productId: '' }));
   const report = { ...merchant, ready: false, rows };
   if (merchant.status !== 'verified') return report;
+  if (merchant.environment === 'live' && !livePaymentsEnabled) {
+    report.status = 'merchant-disabled';
+    return report;
+  }
   try {
     const result = await stripe.prices.list({ active: true, lookup_keys: slots.map(s => s.lookupKey),
       expand: ['data.product'], limit: 100 }, readOptions);

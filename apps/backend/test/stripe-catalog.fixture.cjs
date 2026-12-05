@@ -16,6 +16,7 @@ Object.assign(process.env, {
 });
 const libs = path.resolve(process.env.SUPDANCE_TEST_BACKEND_BUILD, 'libraries');
 const { StripeService } = require(path.join(libs, 'nestjs-libraries/src/services/stripe.service'));
+const { checkStripeMerchant, inspectStripeCatalog } = require(path.join(libs, 'nestjs-libraries/src/services/payment/supdance-stripe-catalog'));
 const { ioRedis } = require(path.join(libs, 'nestjs-libraries/src/redis/redis.service'));
 const { setHostedChannelsReady } = require(path.join(libs, 'helpers/src/configuration/supdance-saas.configuration'));
 const amounts = { STANDARD: [2900, 27800], TEAM: [3900, 37400], PRO: [4900, 47000], ULTIMATE: [9900, 95000] };
@@ -28,6 +29,7 @@ const expected = Object.entries(amounts).flatMap(([plan, amounts]) => amounts.ma
 }));
 const calls = [];
 let account = 'acct_fixture', prices = structuredClone(expected), subscriptions = [], hasMore = false;
+let accountCapabilities = { charges_enabled: true, payouts_enabled: true };
 let subscriptionPages;
 let checkoutPages;
 let expireStatus = 'expired';
@@ -43,7 +45,7 @@ const server = http.createServer(async (req, res) => {
   calls.push({route, form, query:url.searchParams});
   let result;
   switch (route) {
-    case 'GET /v1/account': result = {id:account}; break;
+    case 'GET /v1/account': result = {id:account, ...accountCapabilities}; break;
     case 'GET /v1/prices':
       result = {...list(prices), has_more:hasMore};
       break;
@@ -89,6 +91,19 @@ async function run() {
   const inspect = () => service.inspectHostedPrices();
   const args = body => [undefined, org.id, 'fixture-buyer', body, false];
   const standard = {billing:'STANDARD', period:'MONTHLY'};
+  const liveEnv = { ...process.env, SUPDANCE_CONFIG_ENVIRONMENT: 'live',
+    STRIPE_SECRET_KEY: 'sk_live_fixture', STRIPE_PUBLISHABLE_KEY: 'pk_live_fixture' };
+  for (const capability of ['charges_enabled', 'payouts_enabled']) {
+    accountCapabilities[capability] = false;
+    calls.length = 0;
+    const unavailable = await inspectStripeCatalog(stripe, liveEnv);
+    assert.equal(unavailable.status, 'merchant-disabled');
+    assert.equal(unavailable.ready, false);
+    assert.deepEqual(calls.map(call => call.route), ['GET /v1/account']);
+    assert.equal((await checkStripeMerchant(stripe, liveEnv)).status, 'verified');
+    accountCapabilities[capability] = true;
+  }
+  calls.length = 0;
   const all = await inspect();
   assert.equal(all.ready, true);
   const query = calls.find(c=>c.route==='GET /v1/prices').query;

@@ -14,6 +14,7 @@ const statusText: Record<string, string> = {
   verified: '已核对', 'missing-merchant': '尚未设置商户 ID',
   environment: '支付环境或密钥模式不匹配', 'wrong-merchant': '密钥所属商户与配置不匹配',
   'merchant-unavailable': '读取商户失败，请核对凭据、读取权限和网络',
+  'merchant-disabled': 'Stripe 正式商户的收款或提现尚未启用',
   'changed-binding': '在售价格 ID 已变更，请复核并重新激活商户配置', 'ambiguous-catalog': '商户返回的价格数量异常', 'invalid-prices': '请修正以下价格后重新核对',
   unchecked: '待核对', product: '商品、状态或所属环境不符', currency: '币种应为 USD',
   amount: '固定金额不符', interval: '计费周期或计量方式不符', missing: '缺少有效价格', duplicate: '价格键重复',

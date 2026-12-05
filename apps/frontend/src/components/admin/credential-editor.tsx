@@ -47,6 +47,7 @@ export function CredentialEditor({ endpoint, title, onChange, children, payment 
           'Merchant validation failed: environment': '请核对密钥与测试或正式环境是否一致。',
           'Merchant validation failed: invalid-prices': '商户价格未通过校验，请核对八个有效的 USD 价格。',
           'Merchant validation failed: merchant-unavailable': '读取商户失败，请核对密钥、读取权限和网络。',
+          'Merchant validation failed: merchant-disabled': 'Stripe 正式商户的收款或提现尚未启用。',
           'Webhook signing key is incomplete': '请填写该环境 Webhook 接收地址的签名密钥。',
           'Changing merchant accounts requires a subscription migration': '已有订阅绑定原商户，更换商户需要迁移。',
         };
