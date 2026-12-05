@@ -12,12 +12,15 @@ Object.assign(process.env, {
   SUPDANCE_PRIVACY_URL: 'https://go.example.test/privacy',
   SUPDANCE_TERMS_URL: 'https://go.example.test/terms',
   FRONTEND_URL: 'https://go.example.test',
+  YOUTUBE_CLIENT_ID: 'fixture-youtube-client',
+  YOUTUBE_CLIENT_SECRET: 'fixture-youtube-secret',
 });
 
 const dist = resolve(__dirname, '../dist');
 const library = dist + '/libraries/nestjs-libraries/src';
 const routes = dist + '/apps/backend/src';
 const { IntegrationService } = require(library + '/database/prisma/integrations/integration.service');
+const { YoutubeProvider } = require(library + '/integrations/social/youtube.provider');
 const { ioRedis } = require(library + '/redis/redis.service');
 const { consumeOAuthState, registerOAuthState } = require(library + '/integrations/oauth.connection.state');
 const { IntegrationsController } = require(routes + '/api/routes/integrations.controller');
@@ -91,6 +94,15 @@ const tokenOf = (url) => {
 const statusIs = (status) => (error) => error.getStatus() === status;
 
 async function run() {
+  const youtube = new YoutubeProvider();
+  const scopesFromUrl = async () =>
+    new URL((await youtube.generateAuthUrl()).url).searchParams.get('scope').split(' ');
+  const hostedScopes = [
+    'userinfo.profile', 'youtube.readonly', 'youtube.upload', 'yt-analytics.readonly',
+  ].map((name) => 'https://www.googleapis.com/auth/' + name);
+  assert.deepEqual(await scopesFromUrl(), hostedScopes);
+  assert.equal(youtube.checkScopes(youtube.scopes, hostedScopes), true);
+  assert.throws(() => youtube.checkScopes(youtube.scopes, hostedScopes.slice(0, -1)));
   assert.equal(await db.hostedChannelConsent.count(), 0);
   const fromDashboard = await dashboard.getIntegrationUrl(
     'youtube', 'dash-channel', undefined, 'postiz://integrations', 'true', org
@@ -155,6 +167,10 @@ async function run() {
   delete process.env.SUPDANCE_YOUTUBE_POLICY_VERSION;
   await assert.rejects(callback.getConnectLink(publicToken), statusIs(503));
   process.env.SUPDANCE_SAAS_MODE = 'false';
+  assert.deepEqual(new Set(await scopesFromUrl()), new Set([
+    ...hostedScopes, ...['userinfo.email', 'youtube', 'youtube.force-ssl', 'youtubepartner']
+      .map((name) => 'https://www.googleapis.com/auth/' + name),
+  ]));
   const direct = await dashboard.getIntegrationUrl('youtube', '', '', '', '', org);
   assert.equal(direct.url, googleUrl);
   assert.equal(await db.hostedChannelConsent.count(), 3);

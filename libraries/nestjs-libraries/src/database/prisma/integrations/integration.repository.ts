@@ -1,5 +1,6 @@
 import { PrismaRepository, PrismaTransaction } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { ConflictException, Injectable } from '@nestjs/common';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import { createHash } from 'crypto';
 import dayjs from 'dayjs';
 import { Integration, Post, Prisma } from '@prisma/client';
@@ -1313,49 +1314,54 @@ export class IntegrationRepository {
     const hash = (value: string) =>
       createHash('md5').update(value).digest('hex');
 
-    await this._posts.model.post.updateMany({
-      where: {
-        organizationId: org,
-        deletedAt: null,
-      },
-      data: {
-        deletedAt: new Date(),
-      },
-    });
+    await this._transaction.model.$transaction(async (db) => {
+      const hosted = isSupdanceSaasEnabled();
+      if (hosted) {
+        const youtube = await db.$queryRaw<Pick<Integration, 'id' | 'deletedAt'>[]>`
+          SELECT id, "deletedAt" FROM "Integration"
+          WHERE "organizationId" = ${org} AND "providerIdentifier" = 'youtube'
+          ORDER BY id FOR UPDATE
+        `;
+        if (youtube.length) {
+          await this.eraseHostedYouTubeChannels(db, org, youtube);
+        }
+      }
 
-    const integrations = await this._integration.model.integration.findMany({
-      where: {
-        organizationId: org,
-      },
-    });
-
-    // md5 is deterministic, so a hashed rootInternalId can still be matched
-    // by checkPreviousConnections when the same channel is connected again
-    // from a new account.
-    for (const integration of integrations) {
-      await this._integration.model.integration.update({
+      await db.post.updateMany({
+        where: { organizationId: org, deletedAt: null },
+        data: { deletedAt: new Date() },
+      });
+      const integrations = await db.integration.findMany({
         where: {
-          id: integration.id,
-        },
-        data: {
-          name: hash(integration.name),
-          internalId: hash(integration.internalId),
-          rootInternalId: integration.rootInternalId
-            ? hash(integration.rootInternalId)
-            : null,
-          token: hash(integration.token),
-          refreshToken: integration.refreshToken
-            ? hash(integration.refreshToken)
-            : null,
-          profile: integration.profile ? hash(integration.profile) : null,
-          customInstanceDetails: integration.customInstanceDetails
-            ? hash(integration.customInstanceDetails)
-            : null,
-          picture: null,
-          deletedAt: integration.deletedAt || new Date(),
+          organizationId: org,
+          ...(hosted ? { providerIdentifier: { not: 'youtube' } } : {}),
         },
       });
-    }
+
+      // The deterministic digest preserves legacy matches in checkPreviousConnections.
+      for (const integration of integrations) {
+        await db.integration.update({
+          where: { id: integration.id },
+          data: {
+            name: hash(integration.name),
+            internalId: hash(integration.internalId),
+            rootInternalId: integration.rootInternalId
+              ? hash(integration.rootInternalId)
+              : null,
+            token: hash(integration.token),
+            refreshToken: integration.refreshToken
+              ? hash(integration.refreshToken)
+              : null,
+            profile: integration.profile ? hash(integration.profile) : null,
+            customInstanceDetails: integration.customInstanceDetails
+              ? hash(integration.customInstanceDetails)
+              : null,
+            picture: null,
+            deletedAt: integration.deletedAt || new Date(),
+          },
+        });
+      }
+    }, { timeout: 12_000 });
   }
 
   async checkForDeletedOnceAndUpdate(org: string, page: string) {

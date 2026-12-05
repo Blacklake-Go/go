@@ -1,4 +1,5 @@
 import { readChannelCredentials } from '@gitroom/nestjs-libraries/services/hosted-channel-credentials';
+import { isSupdanceSaasEnabled } from '@gitroom/helpers/configuration/supdance-saas.configuration';
 import {
   AnalyticsData,
   AuthTokenDetails,
@@ -95,16 +96,13 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   // The Analytics API has no lookback limit, so the previous period loads too
   analyticsPreviousPeriod = true;
   dto = YoutubeSettingsDto;
-  scopes = [
-    'https://www.googleapis.com/auth/userinfo.profile',
-    'https://www.googleapis.com/auth/userinfo.email',
-    'https://www.googleapis.com/auth/youtube',
-    'https://www.googleapis.com/auth/youtube.force-ssl',
-    'https://www.googleapis.com/auth/youtube.readonly',
-    'https://www.googleapis.com/auth/youtube.upload',
-    'https://www.googleapis.com/auth/youtubepartner',
-    'https://www.googleapis.com/auth/yt-analytics.readonly',
-  ];
+  get scopes() {
+    const scopes = ['userinfo.profile', 'youtube.readonly', 'youtube.upload', 'yt-analytics.readonly'];
+    if (!isSupdanceSaasEnabled()) {
+      scopes.push('userinfo.email', 'youtube', 'youtube.force-ssl', 'youtubepartner');
+    }
+    return scopes.map((scope) => `https://www.googleapis.com/auth/${scope}`);
+  }
 
   editor = 'normal' as const;
   maxLength() {

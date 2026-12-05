@@ -191,7 +191,33 @@ async function run() {
     reconnected.refreshToken,
     'A stale response cannot remove a completed reconnect'
   );
-  console.log('YouTube manual and automatic revocation, tenant checks, revoked claims, retry, and reauthorization verified.');
+
+  const shared = await channel('account-delete-shared', 'other', { rootInternalId: 'account-delete-grant' });
+  await channel('account-delete-youtube', 'owner', { rootInternalId: shared.rootInternalId });
+  await post('account-delete-post', 'account-delete-youtube', { deletedAt: new Date() });
+  await db.errors.create({
+    data: {
+      organizationId: 'owner', postId: 'account-delete-post',
+      platform: 'youtube', message: 'Provider response',
+    },
+  });
+  const requestCount = requests.length;
+  await repository.deleteIntegrationsForAccount('owner');
+  await repository.deleteIntegrationsForAccount('owner');
+  const closed = await db.integration.findUniqueOrThrow({ where: { id: 'account-delete-youtube' } });
+  assert.ok(closed.deletedAt);
+  assert.equal(closed.token, '');
+  assert.equal(closed.refreshToken, null);
+  assert.equal(closed.rootInternalId, null);
+  const archived = await db.post.findUniqueOrThrow({ where: { id: 'account-delete-post' } });
+  assert.equal(archived.releaseId, null);
+  assert.equal(archived.releaseURL, null);
+  assert.equal(archived.error, null);
+  assert.equal(archived.content, 'User-authored content');
+  assert.equal(await db.errors.count({ where: { postId: archived.id } }), 0);
+  assert.deepEqual(await db.integration.findUniqueOrThrow({ where: { id: shared.id } }), shared);
+  assert.equal(requests.length, requestCount);
+  console.log('YouTube disconnect, revocation, reauthorization, and workspace closure verified.');
 }
 
 run().catch((error) => {
